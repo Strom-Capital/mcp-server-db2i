@@ -300,6 +300,8 @@ To make a row-returning tool use the view, spread `resultViewFields(result.colum
 
 The `db/connection.ts` module manages connection pools. It does not know which driver it uses: `db/driver.ts` defines the `DbPool` and `DbDriver` interfaces, and `db/drivers/jt400.ts`, `db/drivers/odbc.ts` and `db/drivers/mapepire.ts` implement them. The driver module is imported on first use, and a pool connects on its first query. `tests/db/drivers.contract.test.ts` runs every implementation against fakes.
 
+When a statement, a cursor open or `QSYS2.CANCEL_SQL` fails with an SQLSTATE in class `08` (`isConnectionLost` in `db/driver.ts`), `db/connection.ts` drops that pool and runs it once more on a new pool. The old pool closes when the statements and cursors still using it end. A cursor that loses its connection after handing out rows reports the error, and the next statement gets a new pool.
+
 The `mapepire` driver keeps its own job pool (`JobPool`), which gets jobs from a `JobFactory`. Only the SSH factory exists today. A daemon transport would add a second factory and reuse the pool. `tests/db/mapepirePool.test.ts` tests the pool against a fake factory, and `db/drivers/sshHostKey.ts` holds the host key check.
 
 ### Driver Errors
@@ -312,11 +314,12 @@ When Db2 rejects a statement, a driver throws a `DbError` (`db/driver.ts`) inste
 | `jt400` | `getSQLState()` and `getErrorCode()` of the Java `SQLException` behind node-jt400's error. If they cannot be read, the SQLCODE comes from the `[SQLnnnn]` message ID |
 | `mapepire` | The `message, SQLSTATE, SQLCODE` form mapepire-js reports |
 
-Other failures, such as a lost connection or a `QueryTimeoutError`, stay plain errors.
+A lost connection is also a `DbError`, with an SQLSTATE in class `08`. The `odbc` driver reports `08S01` (message `CWBCO1047`). The `jt400` driver's `ConnectionPoolException` and the `mapepire` server's `Not connected` come with no SQLSTATE, so both are reported as `08003`. Other failures, such as a `QueryTimeoutError`, stay plain errors.
 
 `db/connection.ts` passes a `DbError` to `explainSqlError` in `db/sqlErrorInfo.ts`. It looks the SQLCODE up with `SYSTOOLS.SQLCODE_INFO` on the same pool, splits the second-level text into `cause` and `recovery`, and throws a `DatabaseQueryError` with those in `details`:
 
 - Each system and SQLCODE is looked up once and cached for the life of the process. A failed lookup is not cached, except when the function does not exist on that system; then the system is not asked again.
+- No lookup runs for a lost connection.
 - The lookup has a 5 second limit. If it fails for any reason, the error is reported as the driver gave it.
 - The second-level text keeps its `&1` placeholders. The first-level message in `error` has the values.
 - With the JDBC option `errors=full`, JT400 and Mapepire put the second-level text in the message, with the values filled in. That text is split instead, and no lookup runs.
