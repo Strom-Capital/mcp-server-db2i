@@ -80,7 +80,7 @@
     "chart.js": "^4.5.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.11.0",
-    "node-jt400": "^7.0.1",
+    "node-jt400": "^8.0.0",
     "ssh2": "^1.17.0",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
@@ -103,7 +103,7 @@
   },
   "peerDependencies": {
     "@ibm/mapepire-js": "^1.0.0",
-    "node-jt400": "^7.0.1",
+    "node-jt400": "^7.0.1 || ^8.0.0",
     "ssh2": "^1.17.0"
   },
   "peerDependenciesMeta": {
