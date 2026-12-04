@@ -5,17 +5,26 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../src/db/connection.js', () => ({
-  executeQuery: vi.fn(),
-  executeProcedure: vi.fn(),
-  explainUnparsedStatement: vi.fn(async () => undefined),
-}));
+// executeServiceQuery runs on another pool only on mapepire; here it is
+// executeQuery, so the tests see every statement in one place.
+vi.mock('../src/db/connection.js', () => {
+  const executeQuery = vi.fn();
+  return {
+    executeQuery,
+    executeServiceQuery: vi.fn((...args: unknown[]) => executeQuery(...args)),
+    executeProcedure: vi.fn(),
+    explainUnparsedStatement: vi.fn(async () => undefined),
+  };
+});
 
-import { executeProcedure, executeQuery, explainUnparsedStatement } from '../src/db/connection.js';
+import { executeProcedure, executeQuery, executeServiceQuery, explainUnparsedStatement } from '../src/db/connection.js';
 import {
   clearRoutineCache,
   clearServicesCache,
   generateObjectDdl,
+  listJournalInfo,
+  listRelatedObjects,
+  parseStatement,
   SERVICES_CACHE_TTL_MS,
 } from '../src/db/sqlServices.js';
 import type { DbTarget } from '../src/systems.js';
@@ -46,6 +55,30 @@ function parsedRow(row: Record<string, unknown>) {
     ...row,
   };
 }
+
+describe('IBM i service statements', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    query.mockResolvedValue({ rows: [] });
+  });
+
+  // A read-only Mapepire connection may refuse table functions, so these must
+  // not go through executeQuery, which always uses the read-only pool.
+  it('runs PARSE_STATEMENT, RELATED_OBJECTS and OBJECT_STATISTICS as service queries', async () => {
+    const service = vi.mocked(executeServiceQuery);
+    await parseStatement('SELECT 1 FROM SYSIBM.SYSDUMMY1');
+    await listRelatedObjects('MYLIB', 'ORDERS');
+    await listJournalInfo('MYLIB', undefined, 10);
+
+    const statements = service.mock.calls.map(([sql]) => sql);
+    expect(statements).toHaveLength(3);
+    expect(statements[0]).toContain('QSYS2.PARSE_STATEMENT');
+    expect(statements[1]).toContain('SYSTOOLS.RELATED_OBJECTS');
+    expect(statements[2]).toContain('QSYS2.OBJECT_STATISTICS');
+    // The user's statement is a bound parameter, never part of the SQL text
+    expect(service.mock.calls[0][1]).toEqual(['SELECT 1 FROM SYSIBM.SYSDUMMY1']);
+  });
+});
 
 describe('SQL service tools', () => {
   const originalEnv = process.env;

@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../src/db/connection.js', () => ({
-  executeQuery: vi.fn(),
-  executeProcedure: vi.fn(),
-}));
+// executeServiceQuery runs on another pool only on mapepire; here it is
+// executeQuery, so the tests see every statement in one place.
+vi.mock('../../src/db/connection.js', () => {
+  const executeQuery = vi.fn();
+  return {
+    executeQuery,
+    executeServiceQuery: vi.fn((...args: unknown[]) => executeQuery(...args)),
+    executeProcedure: vi.fn(),
+  };
+});
 
 import { executeQuery } from '../../src/db/connection.js';
 import {

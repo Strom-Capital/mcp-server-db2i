@@ -169,6 +169,21 @@ export function describeMapepireError(error: unknown): string {
  */
 const NOT_CONNECTED = /^Not connected, , 0$/;
 
+/** What the Mapepire server answers when basic-query-only mode refuses a statement. */
+const BASIC_QUERY_ONLY = /^Only basic queries are allowed\.?$/i;
+
+/**
+ * Why the Mapepire server refused a statement in basic-query-only mode, and
+ * how to lift it. The server's own message names no cause.
+ */
+export const BASIC_QUERY_ONLY_HINT =
+  'The Mapepire server is in basic-query-only mode for this connection. Mapepire server 2.6.0 and later turn it on ' +
+  'for a read-only connection (access=read only, the default), and an ALLOWBASICONLY rule or the --basic-only flag ' +
+  'turns it on for any connection. It allows one query over tables and views with unqualified built-in functions, ' +
+  'and refuses schema-qualified functions such as QSYS2 and SYSTOOLS services, table functions and user-defined ' +
+  'functions. To allow them, set access=read call in DB2I_JDBC_OPTIONS (the driver then also accepts CALL, which ' +
+  'execute_query still rejects), or use the odbc or jt400 driver.';
+
 /**
  * The error a failed request throws: a DbError with the SQLSTATE and SQLCODE
  * when mapepire-js reported them, else a plain Error with the same message.
@@ -181,6 +196,13 @@ export function toMapepireError(error: unknown): Error {
   const match = MAPEPIRE_SQL_ERROR.exec(message);
   if (match) {
     const sqlcode = Number(match[3]);
+    if (BASIC_QUERY_ONLY.test(match[1].trim())) {
+      return new DbError(
+        `[${match[2]}] ${match[1].trim().replace(/\.?$/, '.')} ${BASIC_QUERY_ONLY_HINT}`,
+        { sqlstate: match[2] },
+        { cause: error }
+      );
+    }
     return new DbError(
       `[${match[2]}] ${match[1]}`,
       { sqlstate: match[2], sqlcode: sqlcode !== 0 ? sqlcode : undefined },

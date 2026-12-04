@@ -4,8 +4,14 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { SQLJob } from '@ibm/mapepire-js';
-import { JobPool, describeMapepireError, toMapepireError, type JobFactory } from '../../src/db/drivers/mapepire.js';
-import { isConnectionLost } from '../../src/db/driver.js';
+import {
+  BASIC_QUERY_ONLY_HINT,
+  JobPool,
+  describeMapepireError,
+  toMapepireError,
+  type JobFactory,
+} from '../../src/db/drivers/mapepire.js';
+import { DbError, isConnectionLost } from '../../src/db/driver.js';
 
 interface FakeJob {
   id: number;
@@ -316,5 +322,21 @@ describe('toMapepireError', () => {
     const error = toMapepireError(new Error('Table not found, 42704, -204'));
     expect(isConnectionLost(error)).toBe(false);
     expect(error.message).toBe('[42704] Table not found');
+  });
+
+  it('explains a refusal by basic-query-only mode and drops its placeholder SQLCODE', () => {
+    const error = toMapepireError(new Error('Only basic queries are allowed, 42505, -99999'));
+    expect(error).toBeInstanceOf(DbError);
+    expect(isConnectionLost(error)).toBe(false);
+    expect(error.message).toBe(`[42505] Only basic queries are allowed. ${BASIC_QUERY_ONLY_HINT}`);
+    expect((error as DbError).sqlstate).toBe('42505');
+    expect((error as DbError).sqlcode).toBeUndefined();
+    expect(BASIC_QUERY_ONLY_HINT).toContain('access=read call');
+  });
+
+  it('leaves another 42505 error without the hint', () => {
+    const error = toMapepireError(new Error('Connection authorization failure occurred., 42505, -99999'));
+    expect(error.message).toBe('[42505] Connection authorization failure occurred.');
+    expect((error as DbError).sqlcode).toBe(-99999);
   });
 });
