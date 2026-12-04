@@ -687,6 +687,24 @@ export interface BuildConnectionOptions {
   readOnly?: boolean;
 }
 
+/**
+ * True when the read-only pool may run in Mapepire's basic-query-only mode.
+ * Mapepire server 2.6.0 and later turn that mode on for a connection whose JDBC
+ * properties contain `access=read only`, which the read-only pool sends unless
+ * the operator set `access` to something else. In that mode the server refuses
+ * schema-qualified and table functions, such as QSYS2.PARSE_STATEMENT.
+ * mapepire-js may run an older server, so this says "may".
+ *
+ * @param config - The system's configuration
+ */
+export function readOnlyPoolMayBeBasicQueryOnly(config: DB2iConfig): boolean {
+  if (config.driver !== 'mapepire') {
+    return false;
+  }
+  const access = jdbcOption(config.jdbcOptions, 'access') ?? 'read only';
+  return access.trim().toLowerCase() === 'read only';
+}
+
 export function buildConnectionConfig(config: DB2iConfig, options?: BuildConnectionOptions): {
   host: string;
   user: string;

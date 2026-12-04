@@ -3,11 +3,17 @@ import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-vi.mock('../../src/db/connection.js', () => ({
-  executeQuery: vi.fn(),
-  executeProcedure: vi.fn(),
-  openQueryCursor: vi.fn(),
-}));
+// executeServiceQuery runs on another pool only on mapepire; here it is
+// executeQuery, so the tests see every statement in one place.
+vi.mock('../../src/db/connection.js', () => {
+  const executeQuery = vi.fn();
+  return {
+    executeQuery,
+    executeServiceQuery: vi.fn((...args: unknown[]) => executeQuery(...args)),
+    executeProcedure: vi.fn(),
+    openQueryCursor: vi.fn(),
+  };
+});
 
 import { executeQuery, openQueryCursor } from '../../src/db/connection.js';
 import type { DbColumn, RowCursor } from '../../src/db/driver.js';

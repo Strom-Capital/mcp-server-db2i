@@ -99,7 +99,7 @@ function isFunctionMissing(error: unknown): boolean {
   return /SQLCODE_INFO/i.test(message) && /\bSQL0204\b|\bSQL0440\b|\b42704\b|\b42884\b|not found/i.test(message);
 }
 
-async function lookUp(pool: DbPool, system: string, sqlcode: number): Promise<Explanation | undefined> {
+async function lookUp(pool: Pick<DbPool, 'query'>, system: string, sqlcode: number): Promise<Explanation | undefined> {
   try {
     const rows = await pool.query(LOOKUP_SQL, [sqlcode], { timeoutMs: LOOKUP_TIMEOUT_MS });
     const text = rows[0]?.MESSAGE_SECOND_LEVEL_TEXT;
@@ -121,7 +121,7 @@ async function lookUp(pool: DbPool, system: string, sqlcode: number): Promise<Ex
  * SYSTOOLS.SQLCODE_INFO. A lookup that fails is not cached, so the next error
  * tries again, unless the function does not exist on that system.
  */
-function explanationFor(pool: DbPool, system: string, sqlcode: number): Promise<Explanation | undefined> {
+function explanationFor(pool: Pick<DbPool, 'query'>, system: string, sqlcode: number): Promise<Explanation | undefined> {
   const key = `${system}\u0000${Math.abs(sqlcode)}`;
   const cached = cache.get(key);
   if (cached) {
@@ -146,12 +146,13 @@ function explanationFor(pool: DbPool, system: string, sqlcode: number): Promise<
  * the error is reported as the driver gave it.
  *
  * @param error - Error thrown by the driver
- * @param pool - Pool the statement ran on, used for the lookup
+ * @param pool - Pool for the lookup: the one the statement ran on, or the
+ *   procedure pool where the read-only one refuses table functions
  * @param system - System name, the cache key with the SQLCODE
  */
 export async function explainSqlError(
   error: unknown,
-  pool: DbPool,
+  pool: Pick<DbPool, 'query'>,
   system: string
 ): Promise<{ message: string; details: SqlErrorDetails }> {
   const message = error instanceof Error ? error.message : String(error);

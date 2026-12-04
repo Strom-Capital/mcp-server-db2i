@@ -6,7 +6,7 @@
  * GENERATE_SQL runs on the procedure pool because a read-only connection rejects it.
  */
 
-import { executeProcedure, executeQuery, explainUnparsedStatement } from './connection.js';
+import { executeProcedure, executeQuery, executeServiceQuery, explainUnparsedStatement } from './connection.js';
 import type { SqlErrorDetails } from './sqlErrorInfo.js';
 import type { DbTarget } from '../systems.js';
 import { filterToLikePattern } from './queries.js';
@@ -185,7 +185,7 @@ export async function explainParseFailure(sql: string, target?: DbTarget): Promi
  * PARSE_STATEMENT returns no rows for `SELECT ...;`, and the statement runs without it.
  */
 export async function parseStatement(sql: string, target?: DbTarget): Promise<ParsedName[]> {
-  const result = await executeQuery(PARSE_SQL, [statementForParse(sql)], target);
+  const result = await executeServiceQuery(PARSE_SQL, [statementForParse(sql)], target);
   return result.rows.map((row) => ({
     nameType: cell(row.NAME_TYPE) ?? '',
     schema: cell(row.SCHEMA),
@@ -581,7 +581,7 @@ export async function listRelatedObjects(
   table: string,
   target?: DbTarget
 ): Promise<RelatedObject[]> {
-  const result = await executeQuery(
+  const result = await executeServiceQuery(
     `SELECT SQL_OBJECT_TYPE, SCHEMA_NAME, SQL_NAME, LIBRARY_NAME, SYSTEM_NAME, OBJECT_TEXT
      FROM TABLE(SYSTOOLS.RELATED_OBJECTS(?, ?)) X`,
     [schema, table],
@@ -766,7 +766,7 @@ export async function listJournalInfo(
     FETCH FIRST ${count} ROWS ONLY
   `;
 
-  const result = await executeQuery(sql, [schema.trim().toUpperCase(), pattern, pattern], target);
+  const result = await executeServiceQuery(sql, [schema.trim().toUpperCase(), pattern, pattern], target);
   const rows = result.rows.map((row) => {
     const base = {
       table_name: textCell(row.TABLE_NAME) ?? '',
