@@ -460,6 +460,30 @@ describe.each(probes)('driver contract: $name', (probe) => {
     expect(pools[1].query).toHaveBeenCalledTimes(2);
   });
 
+  // Mapepire server 2.6.0 and later refuse table functions such as
+  // QSYS2.PARSE_STATEMENT on a connection with access=read only.
+  it('runs service queries on the read-only connection, or on mapepire on the procedure connection', async () => {
+    connection.initializePool(baseConfig(probe.name));
+    await connection.executeQuery('SELECT 1 FROM SYSIBM.SYSDUMMY1');
+    await connection.executeServiceQuery('SELECT NAME_TYPE FROM TABLE(QSYS2.PARSE_STATEMENT(?)) X', ['SELECT 1']);
+
+    const pools = probe.pools();
+    if (probe.name === 'mapepire') {
+      expect(pools).toHaveLength(2);
+      expect(probe.isReadOnly(1)).toBe(false);
+      expect(pools[1].query).toHaveBeenCalledTimes(1);
+    } else {
+      expect(pools).toHaveLength(1);
+    }
+    expect(pools[0].query).toHaveBeenCalledTimes(probe.name === 'mapepire' ? 1 : 2);
+  });
+
+  it('keeps service queries on the read-only connection when access is set to something else', async () => {
+    connection.initializePool({ ...baseConfig(probe.name), jdbcOptions: { access: 'read call' } });
+    await connection.executeServiceQuery('SELECT NAME_TYPE FROM TABLE(QSYS2.PARSE_STATEMENT(?)) X', ['SELECT 1']);
+    expect(probe.pools()).toHaveLength(1);
+  });
+
   it('retries pool creation after a failure', async () => {
     connection.initializePool(baseConfig(probe.name));
     probe.failNext();
@@ -555,7 +579,8 @@ describe.each(probes)('driver contract: $name', (probe) => {
       await expect(connection.executeQuery('SELECT * FROM MYLIB.ORDERS')).rejects.toThrow(/ORDERS in MYLIB/);
       await connection.executeQuery('SELECT 1 FROM SYSIBM.SYSDUMMY1');
 
-      expect(probe.pools()).toHaveLength(1);
+      // On mapepire the SQLCODE lookup opens the procedure connection; the query one stays
+      expect(probe.pools().filter((_, i) => probe.isReadOnly(i))).toHaveLength(1);
       expect(pool.close).not.toHaveBeenCalled();
     });
   });
@@ -563,7 +588,24 @@ describe.each(probes)('driver contract: $name', (probe) => {
   it('reports the SQLSTATE, SQLCODE, cause and recovery of a failed statement', async () => {
     connection.initializePool(baseConfig(probe.name));
     await connection.executeQuery('SELECT 1 FROM SYSIBM.SYSDUMMY1');
-    const [pool] = probe.pools();
+    // On mapepire the lookup runs on the procedure connection, so open it first
+    if (probe.name === 'mapepire') {
+      await connection.executeProcedure('VALUES 1');
+    }
+    const [pool, procedurePool] = probe.pools();
+    const lookupPool = procedurePool ?? pool;
+    lookupPool.query.mockImplementation(async (sql: unknown) => {
+      if (typeof sql === 'string' && sql.includes('SQLCODE_INFO')) {
+        return [{
+          MESSAGE_SECOND_LEVEL_TEXT:
+            'Cause . . . . . :   &1 in &2 type *&3 was not found. Recovery  . . . :   Change the name and try the request again.',
+        }];
+      }
+      if (sql === 'VALUES QSYS2.JOB_NAME') {
+        return [{ '00001': JOB_NAME }];
+      }
+      throw new Error(`unexpected statement: ${String(sql)}`);
+    });
     pool.query.mockImplementation(async (sql: unknown) => {
       if (typeof sql === 'string' && sql.includes('SQLCODE_INFO')) {
         return [{
@@ -586,15 +628,18 @@ describe.each(probes)('driver contract: $name', (probe) => {
       cause: '&1 in &2 type *&3 was not found.',
       recovery: 'Change the name and try the request again.',
     });
-    const lookup = pool.query.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('SQLCODE_INFO'));
+    const lookup = lookupPool.query.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('SQLCODE_INFO'));
     expect(lookup?.[1]).toEqual([-204]);
   });
 
   it('explains a statement Db2 rejects by preparing it without running it', async () => {
     connection.initializePool(baseConfig(probe.name));
     await connection.executeQuery('SELECT 1 FROM SYSIBM.SYSDUMMY1');
-    const [pool] = probe.pools();
-    pool.query.mockImplementation(async (sql: unknown) => {
+    if (probe.name === 'mapepire') {
+      await connection.executeProcedure('VALUES 1');
+    }
+    const [pool, procedurePool] = probe.pools();
+    (procedurePool ?? pool).query.mockImplementation(async (sql: unknown) => {
       if (typeof sql === 'string' && sql.includes('SQLCODE_INFO')) {
         return [{ MESSAGE_SECOND_LEVEL_TEXT: 'Cause . . . . . :   A syntax error was detected at token &1. Recovery  . . . :   Correct the syntax.' }];
       }

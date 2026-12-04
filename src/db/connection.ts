@@ -10,7 +10,7 @@
  */
 
 import type { DB2iConfig } from '../config.js';
-import { queryTimeoutMs } from '../config.js';
+import { queryTimeoutMs, readOnlyPoolMayBeBasicQueryOnly } from '../config.js';
 import { DEFAULT_SYSTEM_NAME, STDIO_POOL_KEY, type DbTarget } from '../systems.js';
 import type { DbColumn, DbPool, DbRows, RowCursor } from './driver.js';
 import { DbError, isConnectionLost, loadDriver, QueryTimeoutError, toJsonSafeRows, toParams } from './driver.js';
@@ -458,7 +458,9 @@ function getSlot(target: DbTarget, procedure: boolean): PoolSlot {
     return pair.query;
   }
   // QSYS2.GENERATE_SQL is rejected on a read-only connection, so DDL generation
-  // uses a second pool without the driver's read-only setting. It runs only the CALL.
+  // uses a second pool without the driver's read-only setting. It runs only
+  // fixed statements: that CALL, QSYS2.CANCEL_SQL, and on Mapepire the service
+  // queries of executeServiceQuery.
   pair.procedure ??= {
     config: pair.query.config,
     readOnly: false,
@@ -480,6 +482,30 @@ export async function executeQuery(
   target?: DbTarget
 ): Promise<QueryResult> {
   return run(sql, params, target, false);
+}
+
+/**
+ * Run a fixed statement that calls an IBM i service, such as a QSYS2 or
+ * SYSTOOLS table function, and return its result set.
+ *
+ * It runs on the read-only pool, except where that pool may be in Mapepire's
+ * basic-query-only mode (Mapepire server 2.6.0 and later, for a connection
+ * with `access=read only`), which refuses those functions. There it runs on
+ * the procedure pool, which has no read-only setting.
+ *
+ * @param sql - Statement to execute. Callers must not put user SQL text in it,
+ *   because it may run on a connection that allows writes. User text may only
+ *   be a bound parameter, as for QSYS2.PARSE_STATEMENT.
+ * @param params - Statement parameters
+ * @param target - Caller and system. Omit for the stdio default system.
+ */
+export async function executeServiceQuery(
+  sql: string,
+  params: unknown[] = [],
+  target?: DbTarget
+): Promise<QueryResult> {
+  const resolved = resolve(target);
+  return run(sql, params, resolved, readOnlyPoolMayBeBasicQueryOnly(resolved.config));
 }
 
 /**
@@ -516,7 +542,7 @@ async function run(
     );
     // A statement whose connection the IBM i ended runs once more on a new
     // pool. Safe: the query pool is read only, and the procedure pool runs only
-    // QSYS2.GENERATE_SQL.
+    // fixed statements that do not change data.
     for (let attempt = 1; ; attempt++) {
       let used: Lease | undefined;
       try {
@@ -557,7 +583,11 @@ async function run(
           const message = error instanceof Error ? error.message : 'Unknown database error';
           throw new Error(`Database query failed: ${message}`, { cause: error });
         }
-        const { message, details } = await explainSqlError(error, used.db, resolved.system);
+        const { message, details } = await explainSqlError(
+          error,
+          lookupPool(used.db, resolved, procedure),
+          resolved.system
+        );
         throw new DatabaseQueryError(`Database query failed: ${message}`, details, { cause: error });
       } finally {
         used?.done();
@@ -566,6 +596,27 @@ async function run(
   } finally {
     release();
   }
+}
+
+/**
+ * The pool for the SYSTOOLS.SQLCODE_INFO lookup after a statement failed on
+ * `db`. A read-only Mapepire connection may be in basic-query-only mode, which
+ * refuses that table function, so there the lookup runs on the procedure pool.
+ */
+function lookupPool(db: DbPool, target: DbTarget, procedure: boolean): Pick<DbPool, 'query'> {
+  if (procedure || !readOnlyPoolMayBeBasicQueryOnly(target.config)) {
+    return db;
+  }
+  return {
+    async query(sql, params, options) {
+      const used = await lease(getSlot(target, true), target);
+      try {
+        return await used.db.query(sql, params, options);
+      } finally {
+        used.done();
+      }
+    },
+  };
 }
 
 /** Time limit for preparing a statement to learn why Db2 rejects it, as for the SQLCODE lookup. */
@@ -628,7 +679,7 @@ export async function explainUnparsedStatement(
       }
       return undefined;
     }
-    return await explainSqlError(outcome, db, resolved.system);
+    return await explainSqlError(outcome, lookupPool(db, resolved, false), resolved.system);
   } catch (error) {
     log.debug({ err: error, ...logContext(resolved) }, 'Prepare to explain a parse failure failed');
     return undefined;
@@ -666,7 +717,7 @@ export async function openQueryCursor(
       const message = error instanceof Error ? error.message : 'Unknown database error';
       return new Error(`Database query failed: ${message}`, { cause: error });
     }
-    const { message, details } = await explainSqlError(error, pool, resolved.system);
+    const { message, details } = await explainSqlError(error, lookupPool(pool, resolved, false), resolved.system);
     return new DatabaseQueryError(`Database query failed: ${message}`, details, { cause: error });
   };
 

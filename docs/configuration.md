@@ -375,6 +375,14 @@ Each Mapepire job is a JVM on the IBM i. Starting one takes a few seconds, and t
 
 The JDBC connection runs on the IBM i with the JT400 driver, so `DB2I_JDBC_OPTIONS` applies as it does for `jt400`. That includes the read-only default (`access=read only`) and `libraries`. The session is encrypted by SSH, so `secure=true` is not needed.
 
+#### Basic-query-only mode
+
+Mapepire server 2.6.0 and later, bundled with mapepire-js 1.1.1 and later, run a connection with `access=read only` in basic-query-only mode. A server that is already in `$HOME/.mapepire` or `$HOME/.vscode` can be newer than the one your mapepire-js bundles, and the newest one is used. In this mode the server accepts a single query over tables and views that uses only unqualified built-in functions. It refuses schema-qualified functions (QSYS2 and SYSTOOLS services such as `TABLE(QSYS2.ACTIVE_JOB_INFO())`), other table functions and user-defined functions with `[42505] Only basic queries are allowed`. An `ALLOWBASICONLY` rule in the server's `iprules` file, or its `--basic-only` flag, turns the same mode on for any connection.
+
+The read-only default therefore limits what `execute_query`, `export_query` and business SQL tools can run on this driver. The server's own `QSYS2.PARSE_STATEMENT` check, which the schema allowlist and column masking rely on, still works: it runs on the second, writable connection that `get_object_ddl` already uses, with fixed SQL and the user's statement only as a bound parameter. So do `get_related_objects`, `get_journal_info` and the SQLCODE lookup for error details.
+
+To run queries that use IBM i services on this driver, set `access=read call` in `DB2I_JDBC_OPTIONS`. Mapepire then leaves basic-query-only mode off, and the JDBC driver still refuses statements that change data, but it accepts `CALL`. `execute_query` and `export_query` still reject `CALL`, and the startup log warns that `access` is overridden. The `odbc` and `jt400` drivers have no such mode.
+
 By default (`technique=tcp`) the Mapepire server connects to the database host server on the same IBM i, as the SSH user, so the queries run in a `QZDASOINIT` job. `technique=cli` uses the native JDBC driver in the SSH job instead. With mapepire-js 1.1 and later (Mapepire server 2.4 and later), `cli` fails with `CCSID value is not valid` when the job CCSID is 65535, which is the case when the system value `QCCSID` is 65535 and the user profile has `CCSID(*SYSVAL)`. Use `cli` only if the user profile has a CCSID such as 37, or the host server cannot be used. mapepire-js 1.0 ignores `technique` and always uses `cli`, which works on its bundled server 2.3.6.
 
 #### Host key check
