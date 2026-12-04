@@ -154,6 +154,12 @@ export function tokenizeSql(sql: string): Token[] {
  * Masked names may appear only as a plain item in the outer select list:
  * COL, Q.COL, or S.T.COL. A masked table also rejects UNION, EXCEPT,
  * INTERSECT, and an ORDER BY position.
+ *
+ * Masking goes by result column name, so anything that can return a masked
+ * column under another name is rejected too: a `*` or `T.*` anywhere but the
+ * outer select list (EXISTS subqueries excepted, since they return no
+ * columns), and a correlation column list such as `T (A, B)`. A `*` or `T.*`
+ * in the outer select list counts as selecting every masked column.
  */
 export function checkMaskedColumns(sql: string, maskedColumns: ReadonlySet<string>): MaskCheck {
   if (maskedColumns.size === 0) {
@@ -175,7 +181,24 @@ export function checkMaskedColumns(sql: string, maskedColumns: ReadonlySet<strin
 
   const list = selectList(tokens);
   const items = list ? splitItems(tokens.slice(list.start, list.end)) : [];
-  const star = items.some((item) => item.length === 1 && item[0].kind === 'other' && item[0].text === '*');
+  const outerStars = new Set(items.filter(wildcardItem).map((item) => item[item.length - 1]));
+  const star = outerStars.size > 0;
+
+  const strayStar = tokens.some(
+    (token, index) => isWildcard(tokens, index) && !outerStars.has(token) && !inExistsSelect(tokens, index),
+  );
+  if (strayStar) {
+    violations.push(
+      '* is only allowed as the outer select list when a masked table is referenced. Name the columns in subqueries, common table expressions, and function arguments.',
+    );
+  }
+
+  if (tokens.some((_, index) => correlationColumnList(tokens, index))) {
+    violations.push(
+      'A correlation column list such as T (A, B) is not allowed when a masked table is referenced, because it renames columns. Select the columns by name instead.',
+    );
+  }
+
   const selected = new Set<string>();
   const reported = new Set<string>();
 
@@ -442,6 +465,184 @@ function plainColumnItem(item: Token[], column: string): boolean {
     return idents[2].upper === column;
   }
   return false;
+}
+
+/**
+ * Keywords that end a FROM clause item when read backwards. Only unquoted
+ * words count, and none of them can be a bare table or correlation name.
+ */
+const CLAUSE_WORDS = new Set([
+  'SELECT', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'ON', 'USING', 'WITH', 'UNION', 'EXCEPT', 'INTERSECT',
+  'VALUES', 'FETCH', 'OFFSET', 'LIMIT',
+]);
+
+/**
+ * Words that start a parenthesized list right after a table reference, as in
+ * `JOIN T USING (A)` and `FROM T WHERE (A, B) IN ...`. IBM i rejects each of
+ * them as a correlation name without AS.
+ */
+const NOT_CORRELATION = new Set(['ON', 'USING', 'WHERE', 'HAVING']);
+
+/** CLAUSE_WORDS without ON and USING: a comma after a join condition still separates FROM items. */
+const OUTSIDE_FROM = new Set([...CLAUSE_WORDS].filter((word) => word !== 'ON' && word !== 'USING'));
+
+const SELECT_WORDS = new Set(['SELECT', 'DISTINCT', 'ALL']);
+
+function isStar(token: Token | undefined): boolean {
+  return token?.kind === 'other' && token.text === '*';
+}
+
+function isName(token: Token | undefined): token is Token {
+  return token?.kind === 'ident' || token?.kind === 'delim';
+}
+
+function isKeyword(token: Token | undefined, words: ReadonlySet<string> | string): boolean {
+  if (token?.kind !== 'ident') {
+    return false;
+  }
+  return typeof words === 'string' ? token.upper === words : words.has(token.upper);
+}
+
+/**
+ * A `*` that stands for columns: `T.*`, `SELECT *`, `, *`, or a function
+ * argument other than COUNT(*) and COUNT_BIG(*). Anything else is a
+ * multiplication.
+ */
+function isWildcard(tokens: Token[], index: number): boolean {
+  if (!isStar(tokens[index])) {
+    return false;
+  }
+  const previous = tokens[index - 1];
+  if (!previous) {
+    return false;
+  }
+  if (previous.kind === 'dot' || previous.kind === 'comma') {
+    return true;
+  }
+  if (isKeyword(previous, SELECT_WORDS)) {
+    return true;
+  }
+  if (previous.kind === 'lparen') {
+    const fn = tokens[index - 2];
+    return !(fn?.kind === 'ident' && (fn.upper === 'COUNT' || fn.upper === 'COUNT_BIG'));
+  }
+  return false;
+}
+
+/** The `*` in `EXISTS (SELECT [DISTINCT|ALL] * ...)`, which returns no columns. */
+function inExistsSelect(tokens: Token[], index: number): boolean {
+  let at = index - 1;
+  if (isKeyword(tokens[at], 'DISTINCT') || isKeyword(tokens[at], 'ALL')) {
+    at -= 1;
+  }
+  return (
+    isKeyword(tokens[at], 'SELECT') &&
+    tokens[at - 1]?.kind === 'lparen' &&
+    isKeyword(tokens[at - 2], 'EXISTS')
+  );
+}
+
+/** `*`, or a qualified `T.*`, `S.T.*` or `S/T.*`, as a whole select item. */
+function wildcardItem(item: Token[]): boolean {
+  const last = item.length - 1;
+  if (!isStar(item[last])) {
+    return false;
+  }
+  if (item.length === 1) {
+    return true;
+  }
+  if (item[last - 1]?.kind !== 'dot' || item.length % 2 === 0) {
+    return false;
+  }
+  for (let i = 0; i < last - 1; i += 1) {
+    const ok = i % 2 === 0 ? isName(item[i]) : item[i].kind === 'dot' || item[i].kind === 'slash';
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The `(` of a correlation column list: `AS T (A, B)`, or `T (A, B)` after a
+ * table reference or subquery in a FROM clause. IBM i accepts nearly any word
+ * as a correlation name, IN and SELECT included, so this goes by position:
+ * the name follows AS, or reading back at the same depth reaches FROM or
+ * JOIN (or a FROM clause comma) before any other clause keyword.
+ */
+function correlationColumnList(tokens: Token[], index: number): boolean {
+  if (tokens[index].kind !== 'lparen' || !nameList(tokens, index)) {
+    return false;
+  }
+  const name = tokens[index - 1];
+  if (!isName(name)) {
+    return false;
+  }
+  if (isKeyword(tokens[index - 2], 'AS')) {
+    return true;
+  }
+  if (isKeyword(name, NOT_CORRELATION)) {
+    return false;
+  }
+  const depth = tokens[index].depth;
+  for (let i = index - 2; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.depth < depth) {
+      return false;
+    }
+    if (token.depth > depth) {
+      continue;
+    }
+    if (isKeyword(token, 'FROM') || isKeyword(token, 'JOIN')) {
+      return true;
+    }
+    if (isKeyword(token, CLAUSE_WORDS)) {
+      return false;
+    }
+    if (token.kind === 'comma') {
+      return inFromClause(tokens, i);
+    }
+  }
+  return false;
+}
+
+/** True when the comma at `index` separates FROM clause items. */
+function inFromClause(tokens: Token[], index: number): boolean {
+  const depth = tokens[index].depth;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const token = tokens[i];
+    if (token.depth < depth) {
+      return false;
+    }
+    if (token.depth > depth) {
+      continue;
+    }
+    if (isKeyword(token, 'FROM')) {
+      return true;
+    }
+    if (isKeyword(token, OUTSIDE_FROM)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** True when the parenthesis at `index` holds `NAME [, NAME]...` and nothing else. */
+function nameList(tokens: Token[], index: number): boolean {
+  let i = index + 1;
+  for (;;) {
+    if (!isName(tokens[i])) {
+      return false;
+    }
+    i += 1;
+    if (tokens[i]?.kind === 'rparen') {
+      return true;
+    }
+    if (tokens[i]?.kind !== 'comma') {
+      return false;
+    }
+    i += 1;
+  }
 }
 
 function orderByPosition(tokens: Token[]): boolean {

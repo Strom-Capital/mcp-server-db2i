@@ -167,7 +167,7 @@ masking:
     PHONE: last4
 ```
 
-`execute_query` and YAML tools may select a masked column only as a plain item in the outer select list: `EMAIL`, `C.EMAIL`, or `MYLIB.CUSTOMERS.EMAIL`. `SELECT *` is allowed, and the matching result keys are masked. An alias, an expression, a predicate, a join, `GROUP BY`, `ORDER BY`, a subquery, and `UNION`, `EXCEPT`, or `INTERSECT` are rejected. An `ORDER BY` position (`ORDER BY 2`) is rejected too, because it can point at the masked column.
+`execute_query` and YAML tools may select a masked column only as a plain item in the outer select list: `EMAIL`, `C.EMAIL`, or `MYLIB.CUSTOMERS.EMAIL`. `SELECT *` and a qualified `C.*` or `MYLIB.CUSTOMERS.*` are allowed in the outer select list, and the matching result keys are masked. A `*` anywhere else (in a subquery, a common table expression, or a function argument other than `COUNT(*)`) is rejected, except in `EXISTS (SELECT * ...)`. A correlation column list such as `MYLIB.CUSTOMERS T (A, B)` is rejected too, because it renames columns. An alias, an expression, a predicate, a join, `GROUP BY`, `ORDER BY`, a subquery, and `UNION`, `EXCEPT`, or `INTERSECT` are rejected. An `ORDER BY` position (`ORDER BY 2`) is rejected too, because it can point at the masked column.
 
 An unqualified `EMAIL` counts as the masked column whenever `MYLIB.CUSTOMERS` is in the statement, even when another table also has a column of that name. A view, an alias object, or a table function over a masked table is not masked unless that object is listed itself.
 

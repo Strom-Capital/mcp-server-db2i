@@ -84,6 +84,103 @@ describe('checkMaskedColumns', () => {
     }
   });
 
+  it('treats a qualified * in the outer select list like SELECT *', () => {
+    for (const sql of [
+      'SELECT C.* FROM MYLIB.CUSTOMERS C',
+      'SELECT C . * FROM MYLIB.CUSTOMERS AS C',
+      'SELECT CUSTOMERS.* FROM MYLIB.CUSTOMERS',
+      'SELECT MYLIB.CUSTOMERS.* FROM MYLIB.CUSTOMERS',
+      'SELECT MYLIB/CUSTOMERS.* FROM MYLIB/CUSTOMERS',
+      'SELECT "C".* FROM MYLIB.CUSTOMERS "C"',
+      'SELECT "MYLIB"."CUSTOMERS".* FROM "MYLIB"."CUSTOMERS"',
+      'SELECT DISTINCT C.* FROM MYLIB.CUSTOMERS C',
+      'SELECT C./* note */* FROM MYLIB.CUSTOMERS C',
+      'SELECT O.ORDERNO, C.* FROM MYLIB.ORDERS O JOIN MYLIB.CUSTOMERS C ON C.CUSTNO = O.CUSTNO',
+    ]) {
+      const check = checkMaskedColumns(sql, masked);
+      expect(check.violations, sql).toEqual([]);
+      expect(check.selected.sort(), sql).toEqual(['EMAIL', 'PHONE']);
+    }
+  });
+
+  it('rejects * anywhere but the outer select list', () => {
+    for (const sql of [
+      'WITH X (A, B, C) AS (SELECT * FROM MYLIB.CUSTOMERS) SELECT A, B, C FROM X',
+      'WITH X AS (SELECT C.* FROM MYLIB.CUSTOMERS C) SELECT * FROM X',
+      'SELECT T.* FROM (SELECT * FROM MYLIB.CUSTOMERS) T',
+      'SELECT CUSTNO FROM (SELECT DISTINCT * FROM MYLIB.CUSTOMERS) T',
+      'SELECT CUSTNO FROM (SELECT ALL MYLIB.CUSTOMERS.* FROM MYLIB.CUSTOMERS) T',
+      'SELECT ORDERNO FROM (SELECT * FROM MYLIB.ORDERS UNION ALL SELECT * FROM MYLIB.CUSTOMERS) T',
+      'SELECT O.ORDERNO, L.CUSTNO FROM MYLIB.ORDERS O, LATERAL (SELECT * FROM MYLIB.CUSTOMERS C WHERE C.CUSTNO = O.CUSTNO) L',
+      'SELECT ORDERNO, (SELECT * FROM MYLIB.CUSTOMERS FETCH FIRST 1 ROW ONLY) FROM MYLIB.ORDERS',
+      'SELECT CUSTNO, HASH_ROW(*) FROM MYLIB.CUSTOMERS',
+      '(SELECT * FROM MYLIB.CUSTOMERS)',
+    ]) {
+      expect(checkMaskedColumns(sql, masked).violations.join(' '), sql).toMatch(/\* is only allowed as the outer select list/);
+    }
+  });
+
+  it('rejects a correlation column list, which renames columns', () => {
+    for (const sql of [
+      'SELECT A, B, C FROM MYLIB.CUSTOMERS AS T (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS T (A, B, C)',
+      'SELECT A FROM MYLIB/CUSTOMERS T(A, B, C)',
+      'SELECT A FROM CUSTOMERS T (A, B, C)',
+      'SELECT "A" FROM "MYLIB"."CUSTOMERS" "T" ("A", "B", "C")',
+      'SELECT * FROM MYLIB.CUSTOMERS AS T (A, B, C)',
+      'SELECT A FROM (SELECT CUSTNO FROM MYLIB.CUSTOMERS) AS T (A)',
+      'SELECT O.ORDERNO FROM MYLIB.ORDERS O JOIN MYLIB.CUSTOMERS T (A, B, C) ON A = O.CUSTNO',
+      'SELECT O.ORDERNO, A FROM MYLIB.ORDERS O, MYLIB.CUSTOMERS T (A, B, C)',
+      'SELECT A FROM MYLIB.ORDERS O JOIN MYLIB.ITEMS I ON I.ITEMNO = O.ITEMNO, MYLIB.CUSTOMERS T (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS FOR SYSTEM_TIME AS OF CURRENT TIMESTAMP T (A, B, C)',
+      'WITH X AS (SELECT A FROM MYLIB.CUSTOMERS T (A, B, C)) SELECT A FROM X',
+      // IBM i accepts these words as correlation names
+      'SELECT A FROM MYLIB.CUSTOMERS IN (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS AS IN (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS SELECT (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS FROM (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS AND (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS DISTINCT (A, B, C)',
+      'SELECT A FROM MYLIB.CUSTOMERS AS USING (A, B, C)',
+    ]) {
+      expect(checkMaskedColumns(sql, masked).violations.join(' '), sql).toMatch(/column list/);
+    }
+  });
+
+  it('still allows COUNT(*), multiplication, EXISTS (SELECT *), and lists that are not correlation clauses', () => {
+    for (const sql of [
+      'SELECT COUNT(*) FROM MYLIB.CUSTOMERS',
+      'SELECT COUNT_BIG(*), COUNT(*) OVER () FROM MYLIB.CUSTOMERS',
+      'SELECT CUSTNO * 2, C.CUSTNO * C.CUSTNO, (CUSTNO) * 2, "CUSTNO" * 2, CUSTNO ** 2 FROM MYLIB.CUSTOMERS C',
+      'SELECT C.CUSTNO FROM MYLIB.CUSTOMERS C WHERE NOT EXISTS (SELECT * FROM MYLIB.ORDERS O WHERE O.CUSTNO = C.CUSTNO)',
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS WHERE CUSTNO IN (ORDERNO, ITEMNO)',
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS WHERE CUSTNO NOT IN (1001, 1002)',
+      'SELECT C.CUSTNO FROM MYLIB.CUSTOMERS C JOIN MYLIB.ORDERS O USING (CUSTNO)',
+      'SELECT DISTINCT UPPER(CUSTNAME) FROM MYLIB.CUSTOMERS',
+      'SELECT CUSTNO CONCAT TRIM(CITY) FROM MYLIB.CUSTOMERS',
+      'SELECT CAST(CUSTNO AS DECIMAL(10, 2)) FROM MYLIB.CUSTOMERS',
+      'SELECT CUSTNO, CITY FROM MYLIB.CUSTOMERS GROUP BY ROLLUP (CUSTNO, CITY)',
+      'SELECT CUSTNO, CITY FROM MYLIB.CUSTOMERS GROUP BY GROUPING SETS (CUSTNO, CITY)',
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS WHERE (CUSTNO, CITY) IN (SELECT CUSTNO, CITY FROM MYLIB.ORDERS)',
+      "SELECT CUSTNO FROM MYLIB.CUSTOMERS T WHERE CITY = 'A' AND (CUSTNO, CITY) = (1001, 'B')",
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS T WHERE (CUSTNO) > 1',
+      'WITH X (A, B) AS (SELECT CUSTNO, CITY FROM MYLIB.CUSTOMERS) SELECT A, B FROM X',
+      'WITH X AS (SELECT CUSTNO FROM MYLIB.ORDERS), Y (A) AS (SELECT CUSTNO FROM MYLIB.CUSTOMERS) SELECT A FROM Y',
+      'SELECT CUSTNO, COALESCE(CITY, CUSTNAME) FROM MYLIB.CUSTOMERS',
+      'SELECT C.CUSTNO FROM MYLIB.CUSTOMERS C JOIN MYLIB.ORDERS O ON O.CUSTNO IN (C.CUSTNO, C.PARENTNO)',
+      'SELECT C.CUSTNO FROM MYLIB.CUSTOMERS C JOIN MYLIB.ORDERS O ON (O.CUSTNO, O.CITY) = (C.CUSTNO, C.CITY)',
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS WHERE (CUSTNO, CITY) = (1001, CITY)',
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS T GROUP BY CUSTNO, ROLLUP (CITY, CUSTNAME) HAVING (CUSTNO) > 1',
+      'SELECT CUSTNO FROM MYLIB.CUSTOMERS ORDER BY COALESCE(CITY, CUSTNAME)',
+      'SELECT ROW_NUMBER() OVER (PARTITION BY CITY ORDER BY COALESCE(CUSTNAME, CITY)) FROM MYLIB.CUSTOMERS',
+      'SELECT X FROM TABLE(MYLIB.F(CUSTNO, CITY)) T',
+    ]) {
+      const check = checkMaskedColumns(sql, masked);
+      expect(check.violations, sql).toEqual([]);
+      expect(check.selected, sql).toEqual([]);
+    }
+  });
+
   it('reads a doubled quote inside a quoted name as one quote', () => {
     const tokens = tokenizeSql('SELECT "A""B", "EMAIL" FROM MYLIB.CUSTOMERS');
     const delims = tokens.filter((token) => token.kind === 'delim').map((token) => token.text);
@@ -225,6 +322,40 @@ describe('execute_query masking', () => {
 
     expect(result.success).toBe(true);
     expect(result.data).toEqual([{ EMAIL: '****' }]);
+  });
+
+  it('masks the columns of a qualified *', async () => {
+    loadMasking();
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('PARSE_STATEMENT')) {
+        return { rows: [parsedRow({ NAME_TYPE: 'TABLE', SCHEMA: 'MYLIB', NAME: 'CUSTOMERS' })] };
+      }
+      return { rows: [{ CUSTNO: 1001, EMAIL: 'ada@example.com' }] };
+    });
+
+    const result = await executeQueryTool({ sql: 'SELECT C.* FROM MYLIB.CUSTOMERS C' });
+
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual([{ CUSTNO: 1001, EMAIL: '****' }]);
+  });
+
+  it('rejects a nested * and a column list without running them', async () => {
+    loadMasking();
+    for (const sql of [
+      'WITH X (A, B) AS (SELECT * FROM MYLIB.CUSTOMERS) SELECT A, B FROM X',
+      'SELECT A, B FROM MYLIB.CUSTOMERS AS T (A, B)',
+    ]) {
+      query.mockReset();
+      query.mockResolvedValueOnce({
+        rows: [parsedRow({ NAME_TYPE: 'TABLE', SCHEMA: 'MYLIB', NAME: 'CUSTOMERS' })],
+      });
+
+      const result = await executeQueryTool({ sql });
+
+      expect(result.success, sql).toBe(false);
+      expect(result.errorKind, sql).toBe('masking');
+      expect(query, sql).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('leaves a table with no rule untouched', async () => {

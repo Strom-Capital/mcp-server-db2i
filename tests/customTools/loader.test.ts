@@ -187,6 +187,27 @@ masking:
     expect(() => loadCustomTools([dir])).toThrow(/Masked column EMAIL must be a plain selected column/);
   });
 
+  it('masks a YAML tool that selects a qualified * and rejects one that renames masked columns', () => {
+    const rules = 'masking:\n  MYLIB.CUSTOMERS:\n    EMAIL: redact\n';
+    const toolWith = (sql: string) => `
+version: 1
+tools:
+  - name: list_customers
+    title: List customers
+    description: Customers.
+    sql: |
+      ${sql}
+${rules}`;
+
+    const loaded = loadCustomTools([writeYaml(toolWith('SELECT C.* FROM MYLIB.CUSTOMERS C'))]);
+    expect(loaded.tools[0].maskedColumns).toEqual({ EMAIL: 'redact' });
+
+    expect(() => loadCustomTools([writeYaml(toolWith('SELECT T.* FROM (SELECT * FROM MYLIB.CUSTOMERS) T'))]))
+      .toThrow(/\* is only allowed as the outer select list/);
+    expect(() => loadCustomTools([writeYaml(toolWith('SELECT A, B FROM MYLIB.CUSTOMERS T (A, B)'))]))
+      .toThrow(/column list/);
+  });
+
   it('reads MCP_CUSTOM_TOOLS', () => {
     const previousTools = process.env.MCP_CUSTOM_TOOLS;
     const previousSchemas = process.env.QUERY_ALLOWED_SCHEMAS;
