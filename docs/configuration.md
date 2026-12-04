@@ -354,7 +354,7 @@ The `odbc` driver reads every `DECIMAL` and `NUMERIC` value as a JavaScript numb
 2. Add `node-jt400` next to the server, with `-p node-jt400` for npx or `npm install -g mcp-server-db2i node-jt400` (see [Installing the jt400 and mapepire packages](#installing-the-jt400-and-mapepire-packages)).
 3. Set `DB2I_DRIVER=jt400`, or `driver: jt400` on a profile.
 
-If the build fails, the install fails with it. npm prints `glob` deprecation warnings while installing `node-jt400`. They come from its Java bridge and its build tools, and do not affect the server.
+If the build fails, the install fails with it. The server works with `node-jt400` 7 and 8. Version 8 needs Node.js 22.22.2 or later, 24.15 or later, or 26 or later. On an older Node.js 22, npm installs version 7 instead, which prints `glob` deprecation warnings from its Java bridge and build tools. They do not affect the server.
 
 ### Using the Mapepire driver (SSH)
 
