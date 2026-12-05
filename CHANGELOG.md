@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.8.10](https://github.com/Strom-Capital/mcp-server-db2i/compare/v3.8.9...v3.8.10) (2026-12-04)
+
+
+### Bug Fixes
+
+* **db:** keep the mapepire driver working in Mapepire's basic-query-only mode ([#398](https://github.com/Strom-Capital/mcp-server-db2i/issues/398)) ([d78c878](https://github.com/Strom-Capital/mcp-server-db2i/commit/d78c87830702984e23130205da454891139c87ce))
+* **security:** stop wildcards and column lists from bypassing column masking ([#391](https://github.com/Strom-Capital/mcp-server-db2i/issues/391)) ([6899411](https://github.com/Strom-Capital/mcp-server-db2i/commit/68994117210e5be4cf4f966489d24997bf8688db))
+
+
+### Dependencies
+
+* bump express-rate-limit, vitest and web-app example packages ([#385](https://github.com/Strom-Capital/mcp-server-db2i/issues/385)) ([7115b81](https://github.com/Strom-Capital/mcp-server-db2i/commit/7115b81c068163ec43f5f884f9f16ee988e7f5ab))
+* bump hono, dompurify and dev packages ([#396](https://github.com/Strom-Capital/mcp-server-db2i/issues/396)) ([d461341](https://github.com/Strom-Capital/mcp-server-db2i/commit/d461341d0f088abdfe06e3caefd85598285d672e))
+* bump hono, eslint, typescript-eslint and the web-app eslint ([#375](https://github.com/Strom-Capital/mcp-server-db2i/issues/375)) ([301966e](https://github.com/Strom-Capital/mcp-server-db2i/commit/301966efac354d571dda2cc43e496b3f583f79f8))
+* bump node-jt400 to 8.0.0 ([#386](https://github.com/Strom-Capital/mcp-server-db2i/issues/386)) ([e0560f1](https://github.com/Strom-Capital/mcp-server-db2i/commit/e0560f1ab4b94948034434b15ccd3c9f92b2cdfd))
+
 ## [3.8.9](https://github.com/Strom-Capital/mcp-server-db2i/compare/v3.8.8...v3.8.9) (2026-11-18)
 
 
