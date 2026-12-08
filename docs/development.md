@@ -320,6 +320,7 @@ A lost connection is also a `DbError`, with an SQLSTATE in class `08`. The `odbc
 
 - Each system and SQLCODE is looked up once and cached for the life of the process. A failed lookup is not cached, except when the function does not exist on that system; then the system is not asked again.
 - No lookup runs for a lost connection.
+- On `mapepire` with `access=read only`, the default, the read-only pool may be in Mapepire's basic-query-only mode, which refuses that table function. There the lookup runs on the procedure pool. Fixed service queries such as `QSYS2.PARSE_STATEMENT` go through `executeServiceQuery` in `db/connection.ts` for the same reason.
 - The lookup has a 5 second limit. If it fails for any reason, the error is reported as the driver gave it.
 - The second-level text keeps its `&1` placeholders. The first-level message in `error` has the values.
 - With the JDBC option `errors=full`, JT400 and Mapepire put the second-level text in the message, with the values filled in. That text is split instead, and no lookup runs.
