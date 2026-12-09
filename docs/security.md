@@ -200,7 +200,7 @@ The check is on unless `QUERY_PARSE_CHECK` is `false` or `0`. It adds one round 
 
 `validate_query` runs the same parse, then checks tables, columns, and qualified routines against the catalog. It reports findings and does not execute the statement.
 
-`get_object_ddl` calls `QSYS2.GENERATE_SQL` on a separate connection that is not marked read-only, because that procedure is rejected on a read-only connection. That connection runs only the procedure call. It does not execute the DDL it returns. The connection used by `execute_query` stays read-only.
+`get_object_ddl` calls `QSYS2.GENERATE_SQL` on a separate connection that is not marked read-only, because that procedure is rejected on a read-only connection. That connection runs only fixed statements, and user SQL reaches it only as a bound parameter. It does not execute the DDL it returns. On the `mapepire` driver with `access=read only`, the default, it also runs the `QSYS2.PARSE_STATEMENT` check, the queries behind `get_related_objects` and `get_journal_info`, and the SQLCODE lookup for error details, because the Mapepire server refuses those service functions in [basic-query-only mode](configuration.md#basic-query-only-mode). The connection used by `execute_query` stays read-only.
 
 ### Result Limiting
 
