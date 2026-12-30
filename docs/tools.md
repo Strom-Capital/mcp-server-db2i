@@ -176,6 +176,8 @@ With `MCP_TASKS_ENABLED=true` (experimental, off by default), `execute_query`, `
 
 The client has to support the extension and MCP 2026-07-28. For other clients nothing changes: the call stays open until the query ends. The [extension support matrix](https://modelcontextprotocol.io/extensions/client-matrix) lists which clients support it.
 
+In an interactive Claude Code session (tested with 2.1.358), a query that becomes a task moves to the background, and Claude reports the result when it is ready. Ask Claude to stop the task, and the statement is cancelled on the IBM i. In non-interactive mode (`claude -p`), Claude Code does not ask for a task, so the call waits for the result as usual.
+
 The checks, row limits, masking and rate limit apply when the call starts. Polling does not count against the rate limit. See [the settings](configuration.md#long-running-queries-mcp-tasks) and [who can read a task](security.md#mcp-tasks).
 
 ### Failed statements
