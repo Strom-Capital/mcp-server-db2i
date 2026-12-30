@@ -7,6 +7,7 @@ const SERVER_KEY = 'sk-ant-server-fedcba9876543210-secret';
 const close = vi.fn(async () => undefined);
 const fakeClient = {
   instructions: 'Use get_business_context first.',
+  initializeResult: { capabilities: {} },
   listTools: vi.fn(async () => ({ tools: [] })),
   toolsFromDefinitions: vi.fn(() => ({})),
 };

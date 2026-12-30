@@ -35,6 +35,7 @@ graph LR
 - **Model keys**: a key the user enters stays in the browser's `localStorage`. Each chat request sends it in a header to this app, which passes it to the model provider. Without one, the app uses the company key set on its server, which the browser never sees. The app does not store or log either key, and removes them from error messages.
 - **Chats** and the list of exports are kept in IndexedDB in the browser. A chat keeps its messages and tool results, result rows included, until it is deleted.
 - **Tool forms** call the tool directly through `/api/tools/run`, with the same checks as a call from the model. The form only offers tools the server lists for the signed-in user.
+- **Long queries**: when the server has `MCP_TASKS_ENABLED=true` (experimental), a query that takes longer than `TASK_AFTER_SECONDS` continues as an MCP task. The Tools and Exports pages show that it is still running, let you cancel it on the IBM i, and pick it up again after a reload. In the chat, stopping an answer also cancels its query. The app needs no setting of its own.
 - **Systems**: with `DB2I_PROFILES` on the server, the sign-in page asks which system to use, and the session stays on that system. To switch, sign out and sign in again.
 
 ## Run it
@@ -135,7 +136,8 @@ The layout:
 - `components/result-table.tsx` is the result table.
 - `lib/schema-form.ts` turns a tool's input schema into form fields and arguments, and `components/tool-form.tsx` renders them.
 - `lib/server/tools.ts` lists the tools, runs one, and reads the business context.
-- `lib/client/store.ts` keeps the chats and exports in IndexedDB, and `lib/chats.ts` titles, searches and groups the chats.
+- `lib/server/tasks.ts` is the MCP Tasks client from the official SDK, `app/api/tasks/[id]/route.ts` reads and cancels a task, and `lib/client/run-tool.ts` follows one from the browser.
+- `lib/client/store.ts` keeps the chats, exports and running tasks in IndexedDB, and `lib/chats.ts` titles, searches and groups the chats.
 - `app/globals.css` holds the light and dark colors as shadcn theme variables.
 
 Tests mock the MCP server and the model, so they need neither an IBM i nor an API key.

@@ -5,8 +5,8 @@ import { getConfig } from './config';
 import { ensureAccessToken, SignInRequiredError } from './oauth';
 import { getSession, type AppSession } from './session';
 
-const CLIENT_NAME = 'mcp-server-db2i-web-app';
-const CLIENT_VERSION = '0.1.0';
+export const CLIENT_NAME = 'mcp-server-db2i-web-app';
+export const CLIENT_VERSION = '0.1.0';
 
 export interface McpConnection {
   client: MCPClient;
@@ -15,14 +15,15 @@ export interface McpConnection {
 }
 
 /**
- * Connect to the MCP server as the signed-in user. The access token is
- * refreshed and the session saved before anything streams, because a cookie
+ * Connect to the MCP server with the signed-in user's access token. The token
+ * is refreshed and the session saved before anything streams, because a cookie
  * cannot be set once a streamed response has started.
  *
- * @returns The connected client and a close function that never throws
+ * @param connect - Opens the connection with the access token
+ * @returns What `connect` returns, and the session
  * @throws SignInRequiredError when the browser is not signed in, or the server refuses the token
  */
-export async function connectMcp(): Promise<McpConnection> {
+export async function connectSignedIn<T>(connect: (accessToken: string) => Promise<T>): Promise<{ connected: T; session: AppSession }> {
   const session = await getSession();
   const { accessToken, changed } = await ensureAccessToken(session).catch(async (error: unknown) => {
     if (error instanceof SignInRequiredError) {
@@ -34,19 +35,8 @@ export async function connectMcp(): Promise<McpConnection> {
     await session.save();
   }
 
-  let client: MCPClient;
   try {
-    client = await createMCPClient({
-      transport: {
-        type: 'http',
-        url: getConfig().mcpEndpoint.toString(),
-        headers: { Authorization: `Bearer ${accessToken}` },
-      },
-      clientName: CLIENT_NAME,
-      version: CLIENT_VERSION,
-      // The chat renders the server's result view (MCP Apps) under tool calls
-      capabilities: mcpAppClientCapabilities,
-    });
+    return { connected: await connect(accessToken), session };
   } catch (error) {
     if (isUnauthorized(error)) {
       delete session.oauth?.tokens;
@@ -56,6 +46,28 @@ export async function connectMcp(): Promise<McpConnection> {
     }
     throw error;
   }
+}
+
+/**
+ * Connect to the MCP server as the signed-in user.
+ *
+ * @returns The connected client and a close function that never throws
+ * @throws SignInRequiredError when the browser is not signed in, or the server refuses the token
+ */
+export async function connectMcp(): Promise<McpConnection> {
+  const { connected: client, session } = await connectSignedIn((accessToken) =>
+    createMCPClient({
+      transport: {
+        type: 'http',
+        url: getConfig().mcpEndpoint.toString(),
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      clientName: CLIENT_NAME,
+      version: CLIENT_VERSION,
+      // The chat renders the server's result view (MCP Apps) under tool calls
+      capabilities: mcpAppClientCapabilities,
+    }),
+  );
 
   let closed = false;
   return {

@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAppState } from '@/components/app-state';
 import { formatBytes } from '@/components/result-parts';
 import { useNow } from '@/lib/client/clock';
-import { runTool, SignInNeededError } from '@/lib/client/run-tool';
-import { clearExpiredExports, useExports, type ExportEntry } from '@/lib/client/store';
+import { RunningRun } from '@/components/running-run';
+import { followRun, RunEndedError, runTool, SignInNeededError } from '@/lib/client/run-tool';
+import { clearExpiredExports, forgetRun, useExports, useRuns, type ExportEntry, type RunningTool } from '@/lib/client/store';
 import { countOf, timeLeft } from '@/lib/format';
 import { readToolResult } from '@/lib/results';
 
@@ -13,9 +14,53 @@ function isExpired(entry: ExportEntry, now: number): boolean {
   return !!entry.expiresAt && now > 0 && Date.parse(entry.expiresAt) <= now;
 }
 
+/** An export that continues on the server. The file joins the list when it is ready. */
+function RunningExport({ run }: { run: RunningTool }) {
+  const { refreshSession } = useAppState();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    followRun(run).then(
+      (done) => {
+        const failure = readToolResult(done.output).error?.message;
+        if (!failure) {
+          void forgetRun(run.taskId);
+        } else if (current) {
+          setError(failure);
+        }
+      },
+      (reason: unknown) => {
+        if (reason instanceof RunEndedError) {
+          void forgetRun(run.taskId);
+        } else if (current) {
+          if (reason instanceof SignInNeededError) {
+            refreshSession();
+          }
+          setError(reason instanceof Error ? reason.message : 'The export failed.');
+        }
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [run.taskId]); // eslint-disable-line react-hooks/exhaustive-deps -- the store returns new objects for the same run
+  if (!error) {
+    return <RunningRun run={run} label="Still exporting" />;
+  }
+  return (
+    <div role="alert" className="flex items-center gap-3 rounded-sm border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+      <span className="flex-1">{error}</span>
+      <button type="button" onClick={() => void forgetRun(run.taskId)} className="rounded-sm border border-border px-2 py-1 text-foreground hover:border-foreground">
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 /** Files that export_query wrote, from the chat and from direct runs, with their download links. */
 export default function ExportsPage() {
   const { items, loading } = useExports();
+  const running = useRuns().items.filter((run) => run.tool === 'export_query');
   const { refreshSession } = useAppState();
   const now = useNow();
   const [busy, setBusy] = useState<string>();
@@ -63,7 +108,15 @@ export default function ExportsPage() {
         )}
       </div>
 
-      {!loading && items.length === 0 && (
+      {running.length > 0 && (
+        <div className="mt-4 flex flex-col gap-3">
+          {running.map((run) => (
+            <RunningExport key={run.taskId} run={run} />
+          ))}
+        </div>
+      )}
+
+      {!loading && items.length === 0 && running.length === 0 && (
         <p className="mt-10 text-center text-muted-foreground">
           No exports yet. Ask the chat to export a query to Excel, or run export_query on the Tools page.
         </p>

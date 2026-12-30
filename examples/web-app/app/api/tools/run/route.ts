@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { checkOrigin, errorResponse } from '@/lib/server/http';
-import { withMcp } from '@/lib/server/mcp';
-import { callListedTool, ToolNotOfferedError } from '@/lib/server/tools';
+import { withTasks } from '@/lib/server/tasks';
+import { startListedTool, ToolNotOfferedError } from '@/lib/server/tools';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -11,7 +11,11 @@ const bodySchema = z.object({
   arguments: z.record(z.string(), z.unknown()).default({}),
 });
 
-/** Run one MCP tool directly, without a model: the tool forms and exports run again. */
+/**
+ * Run one MCP tool directly, without a model: the tool forms and exports run
+ * again. When the server continues a long run as a task, the answer holds the
+ * task ID, and the browser follows it at `/api/tasks/<id>`.
+ */
 export async function POST(request: Request): Promise<Response> {
   const refused = checkOrigin(request);
   if (refused) {
@@ -23,8 +27,10 @@ export async function POST(request: Request): Promise<Response> {
   }
   const started = Date.now();
   try {
-    const result = await withMcp((client) => callListedTool(client, parsed.data.name, parsed.data.arguments));
-    return Response.json({ result, durationMs: Date.now() - started });
+    const outcome = await withTasks((connection) => startListedTool(connection, parsed.data.name, parsed.data.arguments));
+    return outcome.kind === 'task'
+      ? Response.json({ taskId: outcome.task.taskId })
+      : Response.json({ result: outcome.result, durationMs: Date.now() - started });
   } catch (error) {
     if (error instanceof ToolNotOfferedError) {
       return Response.json({ error: error.message }, { status: 404 });

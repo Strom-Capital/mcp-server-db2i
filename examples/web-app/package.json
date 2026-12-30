@@ -23,6 +23,7 @@
     "@ai-sdk/openai": "^4.0.145",
     "@ai-sdk/openai-compatible": "^3.0.112",
     "@ai-sdk/react": "^4.0.217",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@radix-ui/react-use-controllable-state": "^1.3.6",
     "@streamdown/cjk": "^1.0.8",
     "@streamdown/code": "^2.0.2",

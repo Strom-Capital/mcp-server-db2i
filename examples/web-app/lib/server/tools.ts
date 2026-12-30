@@ -3,6 +3,7 @@ import 'server-only';
 import type { MCPClient } from '@ai-sdk/mcp';
 import { summarizeTool, type ToolSummary } from '../catalog';
 import type { BusinessContext } from '../context';
+import { CALL_TIMEOUT_MS, type TasksConnection } from './tasks';
 
 /** The server does not list the tool for this user, or it does not exist. */
 export class ToolNotOfferedError extends Error {
@@ -13,22 +14,21 @@ export class ToolNotOfferedError extends Error {
 }
 
 /**
- * Call one tool directly, without a model. The arguments are checked against
- * the tool's list of names first, so only tools the server offers this user
- * can run.
+ * Call one tool directly, without a model. The name is checked against the
+ * server's tool list first, so only tools the server offers this user can run.
  *
- * @param client - Connected MCP client
+ * @param connection - Connected tasks client
  * @param name - Tool name
  * @param args - Tool arguments
- * @returns The tool result
- * @throws Error when the server does not offer the tool
+ * @returns The tool result, or the task a long run continues as
+ * @throws ToolNotOfferedError when the server does not offer the tool
  */
-export async function callListedTool(client: MCPClient, name: string, args: Record<string, unknown>) {
+export async function startListedTool({ client, tasks }: TasksConnection, name: string, args: Record<string, unknown>) {
   const { tools } = await client.listTools();
   if (!tools.some((tool) => tool.name === name)) {
     throw new ToolNotOfferedError(name);
   }
-  return client.callTool({ name, arguments: args });
+  return tasks.callTool({ name, arguments: args }, { timeout: CALL_TIMEOUT_MS });
 }
 
 /**

@@ -14,9 +14,18 @@ export interface ExportEntry extends ExportFile {
   input?: Record<string, unknown>;
 }
 
+/** A tool run that continues as a task on the server, kept so a reload can pick it up again. */
+export interface RunningTool {
+  taskId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  startedAt: number;
+}
+
 interface AppDb extends DBSchema {
   chats: { key: string; value: ChatRecord; indexes: { updatedAt: number } };
   exports: { key: string; value: ExportEntry; indexes: { at: number } };
+  runs: { key: string; value: RunningTool };
 }
 
 const CHAT_LIMIT = 500;
@@ -24,7 +33,7 @@ const changeListeners = new Set<() => void>();
 let dbPromise: Promise<IDBPDatabase<AppDb>> | undefined;
 
 function db(): Promise<IDBPDatabase<AppDb>> {
-  dbPromise ??= openDB<AppDb>('db2i-web-app', 2, {
+  dbPromise ??= openDB<AppDb>('db2i-web-app', 3, {
     upgrade(database, oldVersion) {
       if (oldVersion < 1) {
         database.createObjectStore('exports', { keyPath: 'url' }).createIndex('at', 'at');
@@ -36,6 +45,9 @@ function db(): Promise<IDBPDatabase<AppDb>> {
           untyped.deleteObjectStore('history');
         }
         database.createObjectStore('chats', { keyPath: 'id' }).createIndex('updatedAt', 'updatedAt');
+      }
+      if (oldVersion < 3) {
+        database.createObjectStore('runs', { keyPath: 'taskId' });
       }
     },
   });
@@ -95,6 +107,37 @@ export async function addExport(entry: ExportEntry): Promise<void> {
   changed();
 }
 
+/**
+ * Remember a run that continues on the server.
+ *
+ * @param run - The run
+ */
+export async function saveRun(run: RunningTool): Promise<void> {
+  await (await db()).put('runs', run);
+  changed();
+}
+
+/**
+ * Forget a run, once its result is shown or gone.
+ *
+ * @param taskId - The run's task ID
+ */
+export async function forgetRun(taskId: string): Promise<void> {
+  await (await db()).delete('runs', taskId);
+  changed();
+}
+
+/**
+ * The newest remembered run of a tool.
+ *
+ * @param tool - Tool name
+ * @returns The run, or undefined when there is none
+ */
+export async function latestRun(tool: string): Promise<RunningTool | undefined> {
+  const runs = (await loadRuns()).filter((run) => run.tool === tool);
+  return runs.at(-1);
+}
+
 /** Delete every export entry whose link has expired. */
 export async function clearExpiredExports(): Promise<void> {
   const database = await db();
@@ -127,6 +170,7 @@ function useStore<T>(load: () => Promise<T>, initial: T): { items: T; loading: b
 }
 
 const loadChats = async () => (await (await db()).getAllFromIndex('chats', 'updatedAt')).reverse();
+const loadRuns = async () => (await (await db()).getAll('runs')).sort((a, b) => a.startedAt - b.startedAt);
 const loadExports = async () => (await (await db()).getAllFromIndex('exports', 'at')).reverse();
 
 /**
@@ -136,6 +180,15 @@ const loadExports = async () => (await (await db()).getAllFromIndex('exports', '
  */
 export function useChats() {
   return useStore<ChatRecord[]>(loadChats, []);
+}
+
+/**
+ * Runs that continue on the server, oldest first.
+ *
+ * @returns The runs and a loading flag
+ */
+export function useRuns() {
+  return useStore<RunningTool[]>(loadRuns, []);
 }
 
 /**

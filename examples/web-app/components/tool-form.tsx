@@ -1,12 +1,14 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ToolSummary } from '@/lib/catalog';
-import { runTool, SignInNeededError, type ToolRun } from '@/lib/client/run-tool';
+import { followRun, RunEndedError, SignInNeededError, startTool, type ToolRun } from '@/lib/client/run-tool';
+import { forgetRun, latestRun, type RunningTool } from '@/lib/client/store';
 import { buildArguments, formFields, type FormField } from '@/lib/schema-form';
 import { readToolResult } from '@/lib/results';
 import { useAppState } from './app-state';
+import { RunningRun } from './running-run';
 import { ToolResultBody, resultSummary } from './tool-result';
 
 const INPUT = 'w-full rounded-sm border border-border bg-background px-2 py-1.5 outline-none focus:border-ring';
@@ -85,8 +87,15 @@ function FieldInput({ field, value, onChange }: { field: FormField; value: strin
   }
 }
 
+/** Form values for the arguments of an earlier run. */
+function formValues(input: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(Object.entries(input).map(([name, value]) => [name, typeof value === 'string' ? value : JSON.stringify(value)]));
+}
+
 interface RunState {
   loading: boolean;
+  /** Set while the run continues on the server. */
+  running?: RunningTool;
   run?: ToolRun;
   error?: string;
 }
@@ -102,6 +111,54 @@ export function ToolForm({ tool }: { tool: ToolSummary }) {
   const [state, setState] = useState<RunState>({ loading: false });
   const { setDraft, refreshSession } = useAppState();
   const router = useRouter();
+  const { running } = state;
+
+  // A run started before a reload, or before leaving this page
+  useEffect(() => {
+    let current = true;
+    latestRun(tool.name)
+      .then((run) => {
+        if (current && run) {
+          setState((now) => (now.loading || now.run ? now : { loading: true, running: run }));
+          setValues((now) => ({ ...now, ...formValues(run.input) }));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [tool.name]);
+
+  useEffect(() => {
+    if (!running) {
+      return;
+    }
+    // After leaving the page the run stays remembered, so coming back shows its result
+    let current = true;
+    followRun(running).then(
+      (run) => {
+        if (current) {
+          setState({ loading: false, run });
+          void forgetRun(running.taskId);
+        }
+      },
+      (error: unknown) => {
+        if (!current) {
+          return;
+        }
+        if (error instanceof SignInNeededError) {
+          refreshSession();
+        }
+        if (error instanceof RunEndedError) {
+          void forgetRun(running.taskId);
+        }
+        setState({ loading: false, error: error instanceof Error ? error.message : 'The run failed.' });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [running, refreshSession]);
 
   function argumentsOrErrors() {
     const built = buildArguments(fields, values);
@@ -117,7 +174,8 @@ export function ToolForm({ tool }: { tool: ToolSummary }) {
     }
     setState({ loading: true });
     try {
-      setState({ loading: false, run: await runTool(tool.name, args) });
+      const started = await startTool(tool.name, args);
+      setState('done' in started ? { loading: false, run: started.done } : { loading: true, running: started.running });
     } catch (error) {
       if (error instanceof SignInNeededError) {
         refreshSession();
@@ -174,6 +232,7 @@ export function ToolForm({ tool }: { tool: ToolSummary }) {
           {state.run && <span className="text-sm text-muted-foreground tabular">{resultSummary(view, state.run.durationMs)}</span>}
         </div>
       </form>
+      {running && <RunningRun run={running} />}
       {state.error && (
         <p role="alert" className="rounded-sm border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
           {state.error}

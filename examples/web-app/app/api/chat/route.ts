@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { buildInstructions } from '@/lib/server/chat';
 import { checkOrigin, errorMessage, errorResponse, redact } from '@/lib/server/http';
 import { connectMcp } from '@/lib/server/mcp';
+import { connectTasks, offersTasks, runAsTasks, type TasksConnection } from '@/lib/server/tasks';
 import { createModel, ModelChoiceError, resolveKey } from '@/lib/server/models';
 import { MODEL_KEY_HEADER, modelChoiceSchema } from '@/lib/providers';
 
@@ -49,11 +50,20 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     return errorResponse(error, secrets);
   }
-  const { client, close } = connection;
+  const { client } = connection;
+  let taskConnection: TasksConnection | undefined;
+  const close = async () => {
+    await Promise.all([connection.close(), taskConnection?.close()]);
+  };
 
   try {
     const { modelVisible } = splitMCPAppTools(await client.listTools());
-    const tools = client.toolsFromDefinitions(modelVisible);
+    let tools = client.toolsFromDefinitions(modelVisible);
+    if (offersTasks(client.initializeResult.capabilities)) {
+      // Stopping the answer then also cancels its query on the IBM i
+      taskConnection = await connectTasks();
+      tools = runAsTasks(tools, taskConnection);
+    }
     const result = streamText({
       model,
       instructions: buildInstructions(client.instructions),
