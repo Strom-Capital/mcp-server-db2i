@@ -21,6 +21,11 @@ export type ShutdownReason = 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'stdin closed';
 export interface LifecycleOptions {
   /** HTTP is enabled, so the process outlives the stdio client (`MCP_TRANSPORT=both`). */
   httpEnabled: boolean;
+  /**
+   * Cancel the tasks running for the stdio client, or every task when the
+   * server stops. Runs before pools close, because cancelling needs them.
+   */
+  cancelTasks?: (scope: 'stdio' | 'all') => Promise<void>;
   /** Close the stdio pools on every system. */
   closeStdioPools: () => Promise<void>;
   /** Pools still closing, named in the deadline warning. */
@@ -81,6 +86,7 @@ export function createLifecycle(options: LifecycleOptions): Lifecycle {
     }, deadlineMs);
 
     try {
+      await options.cancelTasks?.('all');
       const closing: Promise<void>[] = [];
       if (closeHttp) {
         closing.push(
@@ -142,7 +148,11 @@ export function createLifecycle(options: LifecycleOptions): Lifecycle {
       stdioGone = true;
       closeStdio = undefined;
       log.info('Stdio client went away; HTTP transport keeps running');
-      options.closeStdioPools().catch((err: unknown) => {
+      const closePools = async (): Promise<void> => {
+        await options.cancelTasks?.('stdio');
+        await options.closeStdioPools();
+      };
+      closePools().catch((err: unknown) => {
         log.error({ err }, 'Error closing stdio connection pools');
       });
     },

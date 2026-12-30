@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getQueryTimeoutSeconds, queryTimeoutMs, type DB2iConfig } from '../src/config.js';
-import { CANCEL_GRACE_MS, QueryTimeoutError, withQueryTimeout } from '../src/db/driver.js';
+import { CANCEL_GRACE_MS, QueryAbortedError, QueryTimeoutError, withQueryTimeout } from '../src/db/driver.js';
 
 const config = { driver: 'odbc' } as DB2iConfig;
 
@@ -115,6 +115,20 @@ describe('withQueryTimeout', () => {
     const error = await outcome;
     expect(error).toBeInstanceOf(QueryTimeoutError);
     expect((error as QueryTimeoutError).cancelled).toBe(true);
+  });
+
+  it('cancels once when the signal aborts, and ignores the time limit after that', async () => {
+    const run = deferred<number[]>();
+    const cancel = vi.fn(async () => undefined);
+    const controller = new AbortController();
+    const outcome = withQueryTimeout(run.promise, 1_000, cancel, controller.signal).catch((error: unknown) => error);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    run.resolve([-1]);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(QueryAbortedError);
+    expect((error as QueryAbortedError).cancelled).toBe(true);
   });
 
   it('stops waiting CANCEL_GRACE_MS after a cancel the statement does not answer', async () => {

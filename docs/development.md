@@ -103,6 +103,7 @@ mcp-server-db2i/
 │   │   ├── profile.ts     # profile_table
 │   │   └── sqlServices.ts # validate_query, DDL, related objects, journals
 │   ├── ui/                # Result view: chart hints, result columns, ui://db2i/result
+│   ├── tasks/             # MCP Tasks: long calls that continue as a task
 │   ├── transports/        # HTTP transport
 │   │   ├── http.ts        # Express server and /auth
 │   │   ├── sessionAuth.ts # Session key per auth mode

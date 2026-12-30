@@ -16,7 +16,14 @@ import { CLIENT_INFO_META_KEY, McpServer, type RegisteredTool, type ServerContex
 import { z } from 'zod';
 
 import { serverIcons } from './branding.js';
-import { getEnabledTools, getExportConfig, getResponseFormat, isToolIntentEnabled, isUiEnabled } from './config.js';
+import {
+  getEnabledTools,
+  getExportConfig,
+  getResponseFormat,
+  isToolIntentEnabled,
+  isUiEnabled,
+  queryTimeoutMs,
+} from './config.js';
 import { resolveTarget, STDIO_POOL_KEY, systemNames, type DbTarget, type SystemBinding } from './systems.js';
 import { executeQueryTool } from './tools/query.js';
 import { exportQueryTool } from './tools/exportQuery.js';
@@ -53,6 +60,7 @@ import { registerResources } from './resources.js';
 import { SQL_OBJECT_TYPES } from './db/sqlServices.js';
 import { MAX_COMPUTED_COLUMNS } from './db/profile.js';
 import type { SqlErrorDetails } from './db/sqlErrorInfo.js';
+import { getTaskRuntime } from './tasks/runtime.js';
 import { getRateLimiter } from './utils/rateLimiter.js';
 import {
   auditSessionId,
@@ -575,6 +583,52 @@ interface ToolAudit<TArgs> {
   ownsContext?: boolean;
 }
 
+interface ToolHandlerOptions<TResult> {
+  /**
+   * Milliseconds the call's own time limits allow, 0 for no limit. Setting it
+   * lets a long call become an MCP task when MCP_TASKS_ENABLED is on.
+   */
+  taskTimeLimitMs?: (target: DbTarget) => number;
+  /** Adds to a successful response, whether it is returned at once or kept for a task. */
+  decorate?: (response: McpToolResponse, result: TResult) => void;
+}
+
+/**
+ * Who a task belongs to. A signed-in caller is the IBM i user on that system,
+ * so the same user reaches the task after signing in again. The host is part of
+ * it, because /auth may allow several hosts under one system name. With
+ * MCP_AUTH_MODE token or none, all callers are one user.
+ */
+function taskPrincipal(sessionContext?: SessionContext): string {
+  if (!sessionContext) {
+    return 'stdio';
+  }
+  const { binding } = sessionContext;
+  return binding
+    ? JSON.stringify([
+      binding.system,
+      binding.config.hostname.toLowerCase(),
+      binding.config.port,
+      binding.config.username.toUpperCase(),
+    ])
+    : 'shared';
+}
+
+/**
+ * Time limit of a call that runs one query: the parse check and the query, each
+ * within QUERY_TIMEOUT.
+ */
+function queryTimeLimitMs(target: DbTarget): number {
+  return 2 * queryTimeoutMs(target.config);
+}
+
+/** Time limit of an export: the parse check, then EXPORT_TIMEOUT. */
+function exportTimeLimitMs(target: DbTarget): number {
+  const exportMs = (getExportConfig()?.timeoutSeconds ?? 0) * 1000;
+  const parseMs = queryTimeoutMs(target.config);
+  return exportMs > 0 && parseMs > 0 ? exportMs + parseMs : 0;
+}
+
 /**
  * Creates a tool handler wrapper that applies rate limiting and standardizes responses.
  * Eliminates boilerplate code across all tool registrations.
@@ -584,6 +638,7 @@ interface ToolAudit<TArgs> {
  * @param sessionContext - Optional session context for HTTP transport
  * @param audit - Tool name and how to read SQL or arguments for the audit log
  * @param systemOf - Reads the requested system from the arguments. Defaults to the `system` argument.
+ * @param options - Lets long calls become tasks, and adds to a successful response
  */
 export function withToolHandler<TArgs, TResult extends ToolResult>(
   handler: (args: TArgs, target: DbTarget) => Promise<TResult>,
@@ -591,6 +646,7 @@ export function withToolHandler<TArgs, TResult extends ToolResult>(
   sessionContext?: SessionContext,
   audit?: ToolAudit<TArgs>,
   systemOf: (args: TArgs) => string | undefined = systemArgOf,
+  options: ToolHandlerOptions<TResult> = {},
 ): (args: TArgs, ctx?: ServerContext) => Promise<McpToolResponse> {
   return async (input: TArgs, ctx?: ServerContext): Promise<McpToolResponse> => {
     const { args, intent } = splitIntent(input, audit?.ownsContext);
@@ -643,77 +699,103 @@ export function withToolHandler<TArgs, TResult extends ToolResult>(
       };
     }
 
-    const started = Date.now();
-    let result: TResult;
-    try {
-      result = await handler(args, target);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : errorMessage;
-      recordAudit(audit?.tool, identity, system, facts, {
-        outcome: 'error',
-        error: message,
-        errorKind: 'exception',
-        durationMs: Date.now() - started,
-      });
-      throw error;
-    }
+    const execute = async (target: DbTarget): Promise<McpToolResponse> => {
+      const started = Date.now();
+      let result: TResult;
+      try {
+        result = await handler(args, target);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : errorMessage;
+        recordAudit(audit?.tool, identity, system, facts, {
+          outcome: 'error',
+          error: message,
+          errorKind: target.signal?.aborted ? 'cancelled' : 'exception',
+          durationMs: Date.now() - started,
+        });
+        throw error;
+      }
 
-    const durationMs = Date.now() - started;
-    if (!result.success) {
-      const message = result.error ?? errorMessage;
-      const sqlError = sqlErrorFieldsOf(result);
-      const violations = 'violations' in result && Array.isArray(result.violations)
-        ? (result.violations as string[])
-        : undefined;
-      const errorKind = errorKindOf(result, message, sqlError);
-      const rejectedBy = rejectedByOf(errorKind, sqlError.sqlstate);
-      recordAudit(audit?.tool, identity, system, facts, {
-        outcome: 'error',
-        error: message,
-        errorKind,
-        ...(rejectedBy ? { rejectedBy } : {}),
+      const durationMs = Date.now() - started;
+      if (!result.success) {
+        const message = result.error ?? errorMessage;
+        const sqlError = sqlErrorFieldsOf(result);
+        const violations = 'violations' in result && Array.isArray(result.violations)
+          ? (result.violations as string[])
+          : undefined;
+        const errorKind = target.signal?.aborted ? 'cancelled' : errorKindOf(result, message, sqlError);
+        const rejectedBy = rejectedByOf(errorKind, sqlError.sqlstate);
+        recordAudit(audit?.tool, identity, system, facts, {
+          outcome: 'error',
+          error: message,
+          errorKind,
+          ...(rejectedBy ? { rejectedBy } : {}),
+          durationMs,
+          rowCount: rowCountOf(result),
+          ...(sqlError.sqlstate ? { sqlstate: sqlError.sqlstate } : {}),
+          ...(sqlError.sqlcode !== undefined ? { sqlcode: sqlError.sqlcode } : {}),
+          ...(violations ? { violations } : {}),
+        });
+        const structured = {
+          success: false,
+          error: message,
+          ...('violations' in result && result.violations
+            ? { violations: result.violations }
+            : {}),
+          ...sqlError,
+        };
+        return {
+          content: [{ type: 'text', text: withCauseAndRecovery(message, sqlError) }],
+          structuredContent: structured,
+          isError: true,
+        };
+      }
+
+      const builtSql = audit?.resultSql?.(result);
+      recordAudit(audit?.tool, identity, system, builtSql ? { ...facts, sql: builtSql } : facts, {
+        outcome: 'success',
         durationMs,
         rowCount: rowCountOf(result),
-        ...(sqlError.sqlstate ? { sqlstate: sqlError.sqlstate } : {}),
-        ...(sqlError.sqlcode !== undefined ? { sqlcode: sqlError.sqlcode } : {}),
-        ...(violations ? { violations } : {}),
-      });
-      const structured = {
-        success: false,
-        error: message,
-        ...('violations' in result && result.violations
+        // true for a cut query result or listing, 'rows' or 'bytes' for an export
+        ...(result.truncated ? { truncated: true } : {}),
+        ...(isStringArray(result.skippedFilters) ? { skippedFilters: result.skippedFilters } : {}),
+        ...(typeof result.bytes === 'number' ? { bytes: result.bytes } : {}),
+        // validate_query: the verdict and findings, and Db2's SQLSTATE when it could not parse
+        ...(typeof result.valid === 'boolean' ? { valid: result.valid } : {}),
+        ...(typeof result.valid === 'boolean' && isStringArray(result.violations) && result.violations.length > 0
           ? { violations: result.violations }
           : {}),
-        ...sqlError,
+        ...(typeof result.valid === 'boolean' && typeof result.sqlstate === 'string' ? { sqlstate: result.sqlstate } : {}),
+        ...(typeof result.valid === 'boolean' && typeof result.sqlcode === 'number' ? { sqlcode: result.sqlcode } : {}),
+      });
+      const response: McpToolResponse = {
+        content: [{ type: 'text', text: formatToolText(result, getResponseFormat()) }],
+        structuredContent: result,
       };
-      return {
-        content: [{ type: 'text', text: withCauseAndRecovery(message, sqlError) }],
-        structuredContent: structured,
-        isError: true,
-      };
-    }
-
-    const builtSql = audit?.resultSql?.(result);
-    recordAudit(audit?.tool, identity, system, builtSql ? { ...facts, sql: builtSql } : facts, {
-      outcome: 'success',
-      durationMs,
-      rowCount: rowCountOf(result),
-      // true for a cut query result or listing, 'rows' or 'bytes' for an export
-      ...(result.truncated ? { truncated: true } : {}),
-      ...(isStringArray(result.skippedFilters) ? { skippedFilters: result.skippedFilters } : {}),
-      ...(typeof result.bytes === 'number' ? { bytes: result.bytes } : {}),
-      // validate_query: the verdict and findings, and Db2's SQLSTATE when it could not parse
-      ...(typeof result.valid === 'boolean' ? { valid: result.valid } : {}),
-      ...(typeof result.valid === 'boolean' && isStringArray(result.violations) && result.violations.length > 0
-        ? { violations: result.violations }
-        : {}),
-      ...(typeof result.valid === 'boolean' && typeof result.sqlstate === 'string' ? { sqlstate: result.sqlstate } : {}),
-      ...(typeof result.valid === 'boolean' && typeof result.sqlcode === 'number' ? { sqlcode: result.sqlcode } : {}),
-    });
-    return {
-      content: [{ type: 'text', text: formatToolText(result, getResponseFormat()) }],
-      structuredContent: result,
+      options.decorate?.(response, result);
+      return response;
     };
+
+    const tasks = options.taskTimeLimitMs && getTaskRuntime();
+    if (!options.taskTimeLimitMs || !tasks?.accepts(ctx)) {
+      return execute(target);
+    }
+    // Every statement of the call reads the signal from the target
+    const controller = new AbortController();
+    target.signal = controller.signal;
+    return await tasks.answer(
+      {
+        ctx,
+        principal: taskPrincipal(sessionContext),
+        poolKey: target.poolKey,
+        tool: audit?.tool ?? 'unknown',
+        timeLimitMs: options.taskTimeLimitMs(target),
+        controller,
+        onTask: (taskId) => {
+          facts.taskId = taskId;
+        },
+      },
+      execute(target)
+    ) as McpToolResponse;
   };
 }
 
@@ -745,7 +827,7 @@ function systemArgOf(args: unknown): string | undefined {
 }
 
 /** What the audit line says about the call itself, before it runs. */
-type AuditFacts = Pick<AuditCall, 'sql' | 'params' | 'args' | 'intent' | 'client' | 'session'>;
+type AuditFacts = Pick<AuditCall, 'sql' | 'params' | 'args' | 'intent' | 'client' | 'session' | 'taskId'>;
 
 /** How the call ended. */
 type AuditOutcome = Pick<
@@ -880,6 +962,7 @@ export function createServer(sessionContext?: SessionContext): McpServer {
   const instructions = buildServerInstructions(loadedTools, sessionTools);
   const contextHint = businessContextHint(loadedTools, sessionTools);
   const sqlTools: SqlToolDescription[] = [];
+  const tasksExtension = getTaskRuntime()?.extensionFor(taskPrincipal(sessionContext));
 
   const server = new McpServer(
     {
@@ -887,7 +970,10 @@ export function createServer(sessionContext?: SessionContext): McpServer {
       version: SERVER_VERSION,
       icons: serverIcons(),
     },
-    instructions ? { instructions } : undefined,
+    {
+      ...(instructions ? { instructions } : {}),
+      ...(tasksExtension ? { extensions: [tasksExtension] } : {}),
+    },
   );
 
   const common = { ...systemShape(sessionContext), ...contextShape() };
@@ -925,6 +1011,8 @@ export function createServer(sessionContext?: SessionContext): McpServer {
         'Query failed',
         sessionContext,
         sqlAudit('execute_query'),
+        undefined,
+        { taskTimeLimitMs: queryTimeLimitMs },
       )
     );
     sqlTools.push({ registered, description });
@@ -949,6 +1037,21 @@ export function createServer(sessionContext?: SessionContext): McpServer {
       'Export failed',
       sessionContext,
       sqlAudit('export_query'),
+      undefined,
+      {
+        taskTimeLimitMs: exportTimeLimitMs,
+        decorate: (response, { url, filename }) => {
+          if (typeof url === 'string' && typeof filename === 'string') {
+            response.content.push({
+              type: 'resource_link',
+              uri: url,
+              name: filename,
+              mimeType: EXPORT_CONTENT_TYPES[filename.endsWith('.csv') ? 'csv' : 'xlsx'],
+              description: 'Query export for the user to download',
+            });
+          }
+        },
+      },
     );
     const description =
       'Run a read-only SQL SELECT and write every row to a CSV or Excel (XLSX) file for the user, instead of returning the rows. ' +
@@ -974,21 +1077,7 @@ export function createServer(sessionContext?: SessionContext): McpServer {
         }),
         outputSchema: exportOutputSchema,
       },
-      async (args, ctx) => {
-        const response = await handler(args, ctx);
-        const url = response.structuredContent?.url;
-        const filename = response.structuredContent?.filename;
-        if (typeof url === 'string' && typeof filename === 'string') {
-          response.content.push({
-            type: 'resource_link',
-            uri: url,
-            name: filename,
-            mimeType: EXPORT_CONTENT_TYPES[filename.endsWith('.csv') ? 'csv' : 'xlsx'],
-            description: 'Query export for the user to download',
-          });
-        }
-        return response;
-      }
+      handler
     );
     sqlTools.push({ registered, description });
   }
@@ -1747,6 +1836,7 @@ function customToolCallback(
       ownsContext: 'context' in tool.parameters,
     },
     (args) => customToolSystem(tool, args),
+    { taskTimeLimitMs: queryTimeLimitMs },
   );
 }
 

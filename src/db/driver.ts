@@ -24,6 +24,11 @@ export interface DbQueryOptions {
    * without one. JT400 fails such a statement when it is read as a query.
    */
   noResultSet?: boolean;
+  /**
+   * Aborting cancels the statement on the IBM i, the same way the time limit
+   * does. The query then rejects with a QueryAbortedError.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -240,9 +245,42 @@ export class QueryTimeoutError extends Error {
 }
 
 /**
- * Settle with `execution`, unless it runs past `timeoutMs`. Then call `cancel`
- * and reject with a QueryTimeoutError, even when the cancelled statement
- * returns rows: a cancelled statement's result is not the answer.
+ * A statement stopped because its caller aborted it, such as a cancelled MCP
+ * task. `cancelled` is false when the cancel failed, in which case the
+ * statement may still be running on the IBM i.
+ */
+export class QueryAbortedError extends Error {
+  constructor(
+    readonly cancelled: boolean = true,
+    options?: ErrorOptions
+  ) {
+    super(
+      cancelled
+        ? 'Query cancelled before it finished.'
+        : 'Query stopped before it finished, but it could not be cancelled and may still be running on the IBM i.',
+      options
+    );
+    this.name = 'QueryAbortedError';
+  }
+}
+
+/** A statement this server stopped, at its time limit or because the caller aborted it. */
+export function isStoppedByServer(error: unknown): error is QueryTimeoutError | QueryAbortedError {
+  return error instanceof QueryTimeoutError || error instanceof QueryAbortedError;
+}
+
+/** @throws QueryAbortedError when the caller already aborted, so nothing more is sent to the IBM i */
+export function throwIfQueryAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new QueryAbortedError();
+  }
+}
+
+/**
+ * Settle with `execution`, unless it runs past `timeoutMs` or `signal` aborts.
+ * Then call `cancel` and reject with a QueryTimeoutError or QueryAbortedError,
+ * even when the cancelled statement returns rows: a cancelled statement's
+ * result is not the answer.
  *
  * After a successful cancel the rejection waits up to CANCEL_GRACE_MS for the
  * statement to end, so its connection is idle again before the caller moves on.
@@ -252,18 +290,24 @@ export class QueryTimeoutError extends Error {
 export function withQueryTimeout<T>(
   execution: Promise<T>,
   timeoutMs: number,
-  cancel: () => Promise<void>
+  cancel: () => Promise<void>,
+  signal?: AbortSignal
 ): Promise<T> {
-  if (timeoutMs <= 0) {
+  if (timeoutMs <= 0 && !signal) {
     return execution;
   }
   return new Promise<T>((resolve, reject) => {
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    let stopped = false;
+    let timer: NodeJS.Timeout | undefined;
+    const stop = (makeError: (cancelled: boolean, options?: ErrorOptions) => Error): void => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      release();
       cancel().then(
         () => {
-          const fail = (): void => reject(new QueryTimeoutError(timeoutMs, true));
+          const fail = (): void => reject(makeError(true));
           const grace = setTimeout(fail, CANCEL_GRACE_MS);
           const ended = (): void => {
             clearTimeout(grace);
@@ -271,23 +315,39 @@ export function withQueryTimeout<T>(
           };
           execution.then(ended, ended);
         },
-        (error: unknown) => reject(new QueryTimeoutError(timeoutMs, false, { cause: error }))
+        (error: unknown) => reject(makeError(false, { cause: error }))
       );
-    }, timeoutMs);
+    };
+    const onAbort = (): void => stop((cancelled, options) => new QueryAbortedError(cancelled, options));
+    const release = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
     execution.then(
       (value) => {
-        if (!timedOut) {
-          clearTimeout(timer);
+        if (!stopped) {
+          release();
           resolve(value);
         }
       },
       (error: unknown) => {
-        if (!timedOut) {
-          clearTimeout(timer);
+        if (!stopped) {
+          release();
           reject(error);
         }
       }
     );
+    if (timeoutMs > 0) {
+      timer = setTimeout(
+        () => stop((cancelled, options) => new QueryTimeoutError(timeoutMs, cancelled, options)),
+        timeoutMs
+      );
+    }
+    if (signal?.aborted) {
+      onAbort();
+    } else {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
   });
 }
 

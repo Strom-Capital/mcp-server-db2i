@@ -135,6 +135,24 @@ Over stdio the result is the file path, so the user can open the file from the s
 
 The Mapepire driver gives an export a job of its own and never shares one, because cancelling at `EXPORT_TIMEOUT` ends whatever the job is running. When every job allowed by `maxJobs` is busy, the export is refused and can be tried again.
 
+### Long-running queries (MCP Tasks)
+
+Experimental, and off by default. With `MCP_TASKS_ENABLED=true`, a call that takes long can continue as an [MCP task](tools.md#long-running-queries): the client gets a task ID and polls for the result, instead of holding one request open.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MCP_TASKS_ENABLED` | off | `true` or `1` offers the MCP Tasks extension to clients |
+| `TASK_AFTER_SECONDS` | `20` | Seconds a call may take before it becomes a task. Calls that finish sooner return their result as usual |
+| `TASK_TTL_MINUTES` | `15` | Minutes added to the call's own time limits to get how long a task is kept, counted from when it was created. The result can be fetched until then |
+| `TASK_MAX_PER_USER` | `3` | Tasks one user may have running. Each holds a connection (or a Mapepire job) |
+| `TASK_MAX_CONCURRENT` | `10` | Tasks running at the same time, all users together |
+| `TASK_MAX_RESULT_BYTES` | `67108864` | Bytes the kept results may take in memory together (64 MB) |
+
+- When a limit is reached, the call is not refused. It stays an ordinary call that the client waits for.
+- `QUERY_TIMEOUT` and `EXPORT_TIMEOUT` still cancel the statement, so raise them if queries should run longer. With a limit of `0`, a task is cancelled after a day plus `TASK_TTL_MINUTES`.
+- Tasks are kept in memory. A restart cancels the running ones and forgets the rest, and several server instances do not share them.
+- The MCP SDK marks its tasks support as experimental and may change it in a minor release. The server loads that part of the SDK only when this setting is on.
+
 ### Tool Selection
 
 | Variable | Default | Description |
@@ -273,6 +291,9 @@ QUERY_TIMEOUT=120
 # EXPORT_ENABLED=true
 # EXPORT_DIR=/data/exports
 # MCP_PUBLIC_URL=https://mcp.example.com
+
+# Long calls continue as MCP tasks (experimental)
+# MCP_TASKS_ENABLED=true
 
 # Tool selection and response format
 # MCP_TOOLS_ENABLED=list_schemas,list_tables,describe_table

@@ -360,6 +360,18 @@ A view, an alias, or a table function that reads a masked table is not covered u
 - **Audit.** The export is recorded like any tool call, with `rowCount` and `bytes`. Each download request adds a line with `"event":"export_download"`, the first 8 characters of the id, the IP address, who ran the export, and whether it succeeded. The full link is never logged.
 - **Rate limit.** `/exports/:id` allows 30 requests per minute per IP address.
 
+## MCP Tasks
+
+With `MCP_TASKS_ENABLED=true` (experimental, off by default), the result of a long query is kept in memory until the client fetches it or the task expires. Things to know before turning it on:
+
+- **Who can read a task.** With `MCP_AUTH_MODE=required`, a task belongs to the IBM i user on the system it ran on. The same user can still read it after signing in again. For anyone else the task does not exist, and the answer does not say that it does. With `token` or `none`, all callers are one user to the server, so anyone who has a task ID can read and cancel that task. IDs are random UUIDs.
+- **Signing out cancels.** When a user's last token expires or is revoked, their running tasks are cancelled on the IBM i before the connections close. Finished results stay until they expire.
+- **Stopping the server cancels.** Running tasks are cancelled on the IBM i first. If that takes longer than the 5 second shutdown limit, the process exits and a statement can still be running.
+- **Cancelling needs the same authority as `QUERY_TIMEOUT`.** With `jt400` and `mapepire` the user profile needs `*JOBCTL` or `QIBM_DB_SQLADM`. Without it the task is cancelled for the client, but the statement keeps running on the IBM i. See [Query Timeout](#query-timeout).
+- **Load on the IBM i.** Tasks make long queries practical, so more of them may run. `TASK_MAX_PER_USER` (3) and `TASK_MAX_CONCURRENT` (10) bound how many run as tasks.
+- **Memory.** `TASK_MAX_RESULT_BYTES` (64 MB) bounds the kept results. A result that does not fit is dropped, and the task says so.
+- **Audit.** The call is recorded once, when it ends, with its `taskId`. A cancelled one has `errorKind` `cancelled`.
+
 ## Mapepire driver (SSH)
 
 With `DB2I_DRIVER=mapepire` the server logs in to the IBM i with SSH and runs the Mapepire server inside that session. Some things to know:
@@ -388,9 +400,10 @@ When the audit log is on, each tool call line also records:
 - `build`: the value of `MCP_BUILD_ID`, when it is set. A server built from a checkout between releases reports the previous release as `serverVersion`, so set `MCP_BUILD_ID` to the git commit to tell such deployments apart.
 - `client`: the MCP client's `name` and `version` from the request metadata, or the HTTP `userAgent` when the client sends none.
 - `session`: a 12-character hash of the session key. It groups calls from one sign-in or token without logging the key, which can be a bearer token.
+- `taskId`: the MCP task a long call became, when `MCP_TASKS_ENABLED` is on.
 - `truncated: true` when a successful call stopped at a row or size limit and more rows matched: `execute_query` and business SQL tools at their row limit, a listing tool at its cap, or an export at `max_rows` or `EXPORT_MAX_BYTES`. A complete result has no `truncated` field.
 - `skippedFilters`: the annotated tables whose row filter an `execute_query`, `export_query` or `validate_query` statement left out. See [Row filters](custom-tools.md#row-filters).
-- For a failed call, `errorKind` says why: `security_validation`, `allowlist_parse` (with the parse check off, the JavaScript allowlist parser could not read the SQL), `allowlist_denied` (a library outside `QUERY_ALLOWED_SCHEMAS`), `parse_check`, `masking`, `bad_params`, `sql_error`, `not_found`, `unknown_system`, `rate_limited`, `exception` or `other`. `sqlstate`, `sqlcode` and the rule `violations` are added when the call had them. `rejectedBy` says which check refused the statement: `validator`, `allowlist`, `parse_check`, `masking` or `db2`. A statement the parse check could not parse counts as `db2` when Db2 gave its reason, so the server's own checks are the first four.
+- For a failed call, `errorKind` says why: `security_validation`, `allowlist_parse` (with the parse check off, the JavaScript allowlist parser could not read the SQL), `allowlist_denied` (a library outside `QUERY_ALLOWED_SCHEMAS`), `parse_check`, `masking`, `bad_params`, `sql_error`, `not_found`, `unknown_system`, `rate_limited`, `cancelled` (the client cancelled the task, the user signed out, or the server stopped), `exception` or `other`. `sqlstate`, `sqlcode` and the rule `violations` are added when the call had them. `rejectedBy` says which check refused the statement: `validator`, `allowlist`, `parse_check`, `masking` or `db2`. A statement the parse check could not parse counts as `db2` when Db2 gave its reason, so the server's own checks are the first four.
 - A `validate_query` call records its verdict as `valid`, with its `violations` and, for a statement that does not parse, Db2's `sqlstate` and `sqlcode`. An assistant that runs a statement after `valid: false` can be traced.
 
 Sign-ins are recorded as `{"event":"sign_in", ...}` lines: `method` (`oauth` for the sign-in page, `password` for `POST /auth`), the user name as entered, the `system`, the OAuth `client` name, the IP address, the `outcome` (`success`, `failure`, `rate_limited` or `error`) and, for a failure, the `reason`. Passwords are never written. A failed sign-in can carry a mistyped user name, and the reason is the driver's message, which can name the host.

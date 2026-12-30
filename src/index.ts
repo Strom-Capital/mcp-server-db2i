@@ -36,7 +36,7 @@ import {
 } from './config.js';
 import { initializePool, testConnection, closeGlobalPool, pendingPoolCloses } from './db/connection.js';
 import { findMissingDriverPackages, missingDriverPackagesMessage } from './db/driverPackages.js';
-import { defaultSystem, getSystems, isProfilesFileConfigured, type SystemProfile } from './systems.js';
+import { defaultSystem, getSystems, isProfilesFileConfigured, STDIO_POOL_KEY, type SystemProfile } from './systems.js';
 import { logger, flushLogger } from './utils/logger.js';
 import { getRateLimiter } from './utils/rateLimiter.js';
 import { createServer, pinStdioServer, SERVER_NAME, SERVER_VERSION } from './server.js';
@@ -45,6 +45,7 @@ import { missingConnectionHelp, parseCliArgs, runValidateTools } from './cli.js'
 import { loadCustomToolsFromEnv } from './customTools/loader.js';
 import { initAuditLog } from './utils/auditLog.js';
 import { initExportStore } from './export/store.js';
+import { cancelTasksFor, closeTasks, initTasks } from './tasks/runtime.js';
 import { setCustomTools } from './customTools/registry.js';
 import { startHttpServer, shutdownHttpServer } from './transports/http.js';
 import { ClientAwareStdioTransport } from './transports/stdio.js';
@@ -104,6 +105,8 @@ async function main(): Promise<void> {
     initAuditLog();
     // Checks the EXPORT_* settings and prepares EXPORT_DIR, so a bad setting stops startup
     await initExportStore();
+    // Loads the SDK's experimental tasks module only when MCP_TASKS_ENABLED is set
+    await initTasks();
     setCustomTools(customTools);
     const enabledTools = getEnabledTools(customTools.tools);
     if (enabledTools.length === 0) {
@@ -128,6 +131,7 @@ async function main(): Promise<void> {
     const httpEnabled = isHttpEnabled();
     const lifecycle = createLifecycle({
       httpEnabled,
+      cancelTasks: (scope) => (scope === 'stdio' ? cancelTasksFor(STDIO_POOL_KEY) : closeTasks()),
       closeStdioPools: closeGlobalPool,
       pendingPools: pendingPoolCloses,
       exit: (code) => process.exit(code),

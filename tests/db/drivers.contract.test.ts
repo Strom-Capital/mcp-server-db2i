@@ -992,6 +992,50 @@ describe.each(probes)('driver contract: $name', (probe) => {
       expect(again.rows).toHaveLength(1);
     });
   });
+
+  describe('abort signal', () => {
+    /** The default target with a signal, and no statement time limit. */
+    function abortable(signal: AbortSignal): DbTarget {
+      const config = { ...baseConfig(probe.name), queryTimeout: 0 };
+      connection.initializePool(config);
+      return { poolKey: 'stdio', system: 'default', config, signal };
+    }
+
+    it('cancels the running statement, and the pool still works', async () => {
+      const controller = new AbortController();
+      const target = abortable(controller.signal);
+      created.hangNext = true;
+      const result = connection.executeQuery('SELECT * FROM MYLIB.ORDERS', [], target);
+      const outcome = expect(result).rejects.toThrow('Query cancelled before it finished.');
+      await vi.waitFor(() => expect(created.hanging).toHaveLength(1));
+      controller.abort();
+      await outcome;
+      expect(created.hanging).toHaveLength(0);
+
+      const again = await connection.executeQuery('SELECT 1 FROM SYSIBM.SYSDUMMY1');
+      expect(again.rows).toHaveLength(1);
+    });
+
+    it('says when the IBM i refused the cancel', async () => {
+      const controller = new AbortController();
+      const target = abortable(controller.signal);
+      created.hangNext = true;
+      created.cancelFails = true;
+      const result = connection.executeQuery('SELECT * FROM MYLIB.ORDERS', [], target);
+      const outcome = expect(result).rejects.toThrow('could not be cancelled and may still be running on the IBM i');
+      await vi.waitFor(() => expect(created.hanging).toHaveLength(1));
+      controller.abort();
+      await outcome;
+    });
+
+    it('sends nothing once the caller has aborted', async () => {
+      const target = abortable(AbortSignal.abort());
+      await expect(connection.executeQuery('SELECT * FROM MYLIB.ORDERS', [], target)).rejects.toThrow(
+        'Query cancelled before it finished.'
+      );
+      expect(probe.pools()).toHaveLength(0);
+    });
+  });
 });
 
 describe('driver contract: jt400 specifics', () => {
