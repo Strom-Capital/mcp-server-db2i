@@ -149,6 +149,21 @@ export function timeLeft(expiresAt: string, now: number): string {
 }
 
 /**
+ * How long something has run, for a clock that ticks every 15 seconds.
+ *
+ * @param startedAt - Epoch milliseconds
+ * @param now - Epoch milliseconds
+ * @returns Text such as `4 min`
+ */
+export function timeRunning(startedAt: number, now: number): string {
+  const minutes = Math.floor((now - startedAt) / 60_000);
+  if (minutes < 1) {
+    return 'less than a minute';
+  }
+  return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
+}
+
+/**
  * Order two cell values. Nulls sort last; numbers compare as numbers, even
  * when written as text.
  *

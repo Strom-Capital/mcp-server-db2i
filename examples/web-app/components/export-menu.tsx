@@ -12,14 +12,16 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { useCatalog } from '@/lib/client/catalog';
 import { runTool } from '@/lib/client/run-tool';
+import type { RunningTool } from '@/lib/client/store';
 import { countOf, inferColumns, toCsv } from '@/lib/format';
 import { readToolResult, type ExportSource, type Row } from '@/lib/results';
 import { useAppState } from './app-state';
+import { RunningRun } from './running-run';
 import { ExportCard, ToolErrorBox } from './result-parts';
 
 export type ExportState =
   | { status: 'idle' }
-  | { status: 'running' }
+  | { status: 'running'; running?: RunningTool }
   | { status: 'done'; output: unknown }
   | { status: 'failed'; message: string };
 
@@ -42,7 +44,7 @@ export function useResultExport(source: ExportSource | undefined) {
     }
     setState({ status: 'running' });
     try {
-      const run = await runTool('export_query', { ...source, format });
+      const run = await runTool('export_query', { ...source, format }, (running) => setState({ status: 'running', running }));
       setState({ status: 'done', output: run.output });
     } catch (error) {
       setState({ status: 'failed', message: error instanceof Error ? error.message : 'The export failed.' });
@@ -115,7 +117,7 @@ export function ExportMenu({ rows, filename, rowsLabel, server }: ExportMenuProp
   );
 }
 
-/** The file a server export wrote, or why it failed. */
+/** The file a server export wrote, its progress when it takes long, or why it failed. */
 export function ExportOutcome({ state }: { state: ExportState }) {
   if (state.status === 'failed') {
     return (
@@ -123,6 +125,9 @@ export function ExportOutcome({ state }: { state: ExportState }) {
         {state.message}
       </p>
     );
+  }
+  if (state.status === 'running' && state.running) {
+    return <RunningRun run={state.running} label="Still exporting" />;
   }
   if (state.status !== 'done') {
     return null;
