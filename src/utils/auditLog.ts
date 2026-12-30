@@ -24,6 +24,7 @@ export type AuditErrorKind =
   | 'not_found'
   | 'unknown_system'
   | 'rate_limited'
+  | 'cancelled'
   | 'exception'
   | 'other';
 
@@ -76,6 +77,8 @@ export interface AuditCall {
   client?: AuditClient;
   /** Short hash of the session key, so calls can be grouped without logging the key. */
   session?: string;
+  /** The MCP task the call became, when it outlasted its request. */
+  taskId?: string;
   rowCount?: number;
   /** The result stopped at a row or size limit and more rows matched. */
   truncated?: boolean;
@@ -225,6 +228,9 @@ function formatEntry(entry: AuditCall, current: AuditConfig): Record<string, unk
   }
   if (entry.session !== undefined) {
     line.session = entry.session;
+  }
+  if (entry.taskId !== undefined) {
+    line.taskId = entry.taskId;
   }
   if (entry.params) {
     line.paramCount = entry.params.length;

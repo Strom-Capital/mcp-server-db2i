@@ -45,6 +45,7 @@ import {
   closeAllSessionPools,
   setSessionPoolIdleTimeout,
 } from '../db/connection.js';
+import { cancelTasksFor } from '../tasks/runtime.js';
 import { authAllowedDbHosts, closeCheckPool, handOverPool, verifyLogin } from '../auth/login.js';
 
 const log = createChildLogger({ component: 'http-transport' });
@@ -382,6 +383,8 @@ export function createHttpApp(): Express {
       }
       const sessionKey = resolveCallerSessionKey(httpConfig.authMode, token, session);
       await getSessionManager().closeSessionsByToken(sessionKey);
+      // Their statements are cancelled over the pools closed next
+      await cancelTasksFor(sessionKey);
       await closeSessionPool(sessionKey);
     });
   }

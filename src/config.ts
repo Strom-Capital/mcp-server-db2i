@@ -1424,6 +1424,49 @@ export function getExportConfig(): ExportConfig | undefined {
   };
 }
 
+export interface TaskConfig {
+  /** Seconds a tool call may take before it becomes a task. */
+  afterSeconds: number;
+  /** Minutes a result can be fetched after the call's own time limit. */
+  ttlMinutes: number;
+  /** Tasks one user may have running. */
+  maxPerUser: number;
+  /** Tasks running at the same time, all users together. */
+  maxConcurrent: number;
+  /** Bytes the results kept for polling may take together. */
+  maxResultBytes: number;
+}
+
+/** 64 MB. */
+const DEFAULT_TASK_MAX_RESULT_BYTES = 64 * 1024 * 1024;
+
+/**
+ * MCP Tasks for long tool calls. Experimental, and off unless MCP_TASKS_ENABLED is true.
+ *
+ * - MCP_TASKS_ENABLED: `true` or `1` turns tasks on.
+ * - TASK_AFTER_SECONDS: seconds before a call becomes a task (default 20).
+ * - TASK_TTL_MINUTES: minutes a result is kept after the call's time limit (default 15).
+ * - TASK_MAX_PER_USER: running tasks per user (default 3).
+ * - TASK_MAX_CONCURRENT: running tasks in all (default 10).
+ * - TASK_MAX_RESULT_BYTES: bytes all kept results may take (default 64 MB).
+ *
+ * @returns The settings, or undefined when tasks are off
+ * @throws Error when tasks are on and a setting is invalid
+ */
+export function getTaskConfig(): TaskConfig | undefined {
+  const enabled = process.env.MCP_TASKS_ENABLED?.trim().toLowerCase();
+  if (enabled !== 'true' && enabled !== '1') {
+    return undefined;
+  }
+  return {
+    afterSeconds: readIntEnvInRange('TASK_AFTER_SECONDS', 20, 1, 3600),
+    ttlMinutes: readIntEnvInRange('TASK_TTL_MINUTES', 15, 1, 1440),
+    maxPerUser: readIntEnvInRange('TASK_MAX_PER_USER', 3, 1, 1000),
+    maxConcurrent: readIntEnvInRange('TASK_MAX_CONCURRENT', 10, 1, 1000),
+    maxResultBytes: readIntEnvInRange('TASK_MAX_RESULT_BYTES', DEFAULT_TASK_MAX_RESULT_BYTES, 1024, Number.MAX_SAFE_INTEGER),
+  };
+}
+
 function auditSqlMode(): AuditSqlMode {
   const sqlRaw = process.env.MCP_AUDIT_SQL?.trim().toLowerCase() || 'hash';
   if (sqlRaw === 'hash' || sqlRaw === 'full') {

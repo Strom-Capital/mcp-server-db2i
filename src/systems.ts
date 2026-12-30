@@ -311,6 +311,11 @@ export interface DbTarget {
   allowedSchemas?: string[];
   /** Library unqualified names resolve to. */
   defaultSchema?: string;
+  /**
+   * Aborting cancels what this tool call runs on the IBM i. Set for a call that
+   * may become an MCP task, so every statement of the call can be cancelled.
+   */
+  signal?: AbortSignal;
 }
 
 /**

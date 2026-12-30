@@ -17,6 +17,7 @@ vi.mock('../../src/db/connection.js', () => {
 
 import { executeQuery, openQueryCursor } from '../../src/db/connection.js';
 import type { DbColumn, RowCursor } from '../../src/db/driver.js';
+import type { DbTarget } from '../../src/systems.js';
 import { DatabaseQueryError } from '../../src/db/sqlErrorInfo.js';
 import { resetCustomTools, setCustomTools } from '../../src/customTools/registry.js';
 import {
@@ -356,6 +357,26 @@ describe('export_query', () => {
     const result = await exportQueryTool(input());
 
     expect(result).toMatchObject({ success: false, error: expect.stringMatching(/EXPORT_TIMEOUT/) });
+    expect(await exportFiles()).toEqual([]);
+  });
+
+  it('stops when the caller aborts, says so, and removes the partial file', async () => {
+    const controller = new AbortController();
+    openCursor.mockImplementationOnce(async (_sql, _params, _target, options) => ({
+      columns: COLUMNS,
+      async next() {
+        const aborted = new Promise<void>((resolve) => options.signal?.addEventListener('abort', () => resolve()));
+        controller.abort();
+        await aborted;
+        throw new Error('[HY008] Operation canceled');
+      },
+      async close() {},
+    }));
+
+    const target = { poolKey: 'stdio', system: 'default', config: {}, signal: controller.signal } as DbTarget;
+    const result = await exportQueryTool(input({ target }));
+
+    expect(result).toMatchObject({ success: false, error: 'Query cancelled before it finished.' });
     expect(await exportFiles()).toEqual([]);
   });
 

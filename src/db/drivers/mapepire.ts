@@ -34,7 +34,14 @@ import type {
   QueryParam,
   RowCursor,
 } from '../driver.js';
-import { CANCEL_GRACE_MS, DbError, QueryTimeoutError, toDb2Timestamp, withQueryTimeout } from '../driver.js';
+import {
+  CANCEL_GRACE_MS,
+  DbError,
+  isStoppedByServer,
+  QueryAbortedError,
+  toDb2Timestamp,
+  withQueryTimeout,
+} from '../driver.js';
 import { driverInstallHelp } from '../driverPackages.js';
 import { createHostKeyVerifier } from './sshHostKey.js';
 
@@ -294,6 +301,73 @@ async function runOnJob(
   return rows;
 }
 
+/** A query's place in the line for one job. */
+interface Turn {
+  /** Run `send` once it is this query's turn. */
+  start<T>(send: () => Promise<T>): Promise<T>;
+  /** Give the place up. True when the query was still waiting, so it was never sent. */
+  leave(): boolean;
+}
+
+/** Add an entry to the end of a job's line. Call the returned function when it has ended. */
+function joinLine(slot: JobSlot): () => void {
+  let finish: () => void = () => undefined;
+  const ended = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  slot.tail = Promise.all([slot.tail, ended]).then(() => undefined);
+  return finish;
+}
+
+/**
+ * Take a place in the line for a job. CANCEL_SQL ends whatever a job is
+ * running, so a query that can be aborted is sent only once the job has
+ * nothing else to run, and later queries wait behind it. Other queries are
+ * sent at once, as mapepire-js queues them on the job.
+ *
+ * @param slot - The job
+ * @param alone - The query can be aborted by its caller
+ */
+function takeTurn(slot: JobSlot, alone: boolean): Turn {
+  const waits = (alone && slot.active > 1) || slot.waiting > 0;
+  const previous = slot.tail;
+  const finish = joinLine(slot);
+
+  let sent = false;
+  let giveUp: () => void = () => undefined;
+  const left = new Promise<'left'>((resolve) => {
+    giveUp = () => resolve('left');
+  });
+
+  return {
+    async start(send) {
+      try {
+        if (waits) {
+          slot.waiting += 1;
+          try {
+            if ((await Promise.race([previous, left])) === 'left') {
+              throw new QueryAbortedError();
+            }
+          } finally {
+            slot.waiting -= 1;
+          }
+        }
+        sent = true;
+        return await send();
+      } finally {
+        finish();
+      }
+    },
+    leave() {
+      if (sent) {
+        return false;
+      }
+      giveUp();
+      return true;
+    },
+  };
+}
+
 /** False once the job ended or its server process is gone. */
 function jobIsUsable(job: SQLJob): boolean {
   return String(job.getStatus()) !== 'ended' && job.getTransport().isConnected();
@@ -306,6 +380,10 @@ interface JobSlot {
   job?: SQLJob;
   /** Queries running or waiting on this job. */
   active: number;
+  /** Settles when every query sent to this job so far has ended. */
+  tail: Promise<void>;
+  /** Queries that can be aborted and still wait for the job to themselves. */
+  waiting: number;
   lastUsed: number;
 }
 
@@ -361,23 +439,30 @@ export class JobPool implements DbPool {
           ? Math.max(this.options.requestTimeout, timeoutMs + CANCEL_GRACE_MS)
           : this.options.requestTimeout;
       try {
-        return await withQueryTimeout(runOnJob(job, sql, params, requestTimeout), timeoutMs, async () => {
+        const turn = takeTurn(slot, options?.signal !== undefined);
+        const execution = turn.start(() => runOnJob(job, sql, params, requestTimeout));
+        return await withQueryTimeout(execution, timeoutMs, async () => {
+          if (turn.leave()) {
+            // Never sent, and CANCEL_SQL would end another caller's statement
+            return;
+          }
           const cancelJob = options?.cancelJob;
           if (!cancelJob || !job.id) {
             throw new Error('No connection is available to cancel the statement');
           }
           await cancelJob(job.id);
-        });
+        }, options?.signal);
       } catch (error) {
         // A timed-out job may still be running the statement, and a job whose
         // server process exited stays "busy" in mapepire-js. Neither may be
         // reused. A job whose statement was cancelled is idle again.
-        const cancelled = error instanceof QueryTimeoutError && error.cancelled;
-        if (!cancelled && (error instanceof RequestTimeoutError || error instanceof QueryTimeoutError || !jobIsUsable(job))) {
+        const stopped = isStoppedByServer(error);
+        const cancelled = stopped && error.cancelled;
+        if (!cancelled && (error instanceof RequestTimeoutError || stopped || !jobIsUsable(job))) {
           this.drop(slot);
           void job.close().catch(() => undefined);
         }
-        if (error instanceof QueryTimeoutError) {
+        if (stopped) {
           throw error;
         }
         throw toMapepireError(error);
@@ -449,6 +534,7 @@ export class JobPool implements DbPool {
       );
     }
     slot.active += 1;
+    const leaveLine = joinLine(slot);
 
     let released = false;
     const release = (drop: boolean): void => {
@@ -456,6 +542,7 @@ export class JobPool implements DbPool {
         return;
       }
       released = true;
+      leaveLine();
       slot.active -= 1;
       slot.lastUsed = Date.now();
       if (drop) {
@@ -589,6 +676,8 @@ export class JobPool implements DbPool {
     const slot: JobSlot = {
       ready: this.factory.start(),
       active: 0,
+      tail: Promise.resolve(),
+      waiting: 0,
       lastUsed: Date.now(),
     };
     slot.ready.then(

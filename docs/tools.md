@@ -165,6 +165,19 @@ The result tells the model where the file is and what is in it:
 - CHAR padding is removed. Binary columns are written as upper-case hex, unless `translate binary=true` is set for `jt400` or `mapepire` (see [Values that differ by driver](configuration.md#values-that-differ-by-driver)).
 - Give every column a unique name. A result with two columns of the same name, such as `a.ORDERNO` and `b.ORDERNO`, is rejected; use `AS`.
 
+### Long-running queries
+
+With `MCP_TASKS_ENABLED=true` (experimental, off by default), `execute_query`, `export_query` and business SQL tools can outlast the request that started them. They use the MCP Tasks extension, `io.modelcontextprotocol/tasks`:
+
+1. The call starts as usual. If it finishes within `TASK_AFTER_SECONDS` (20 by default), the client gets the result.
+2. Otherwise the client gets a task ID, and the query keeps running on the IBM i.
+3. The client polls `tasks/get` until the task is `completed`, `failed` or `cancelled`. A completed task holds the same result the call would have returned, including an error result when the query failed.
+4. `tasks/cancel` cancels the statement on the IBM i, the same way `QUERY_TIMEOUT` does.
+
+The client has to support the extension and MCP 2026-07-28. For other clients nothing changes: the call stays open until the query ends. The [extension support matrix](https://modelcontextprotocol.io/extensions/client-matrix) lists which clients support it.
+
+The checks, row limits, masking and rate limit apply when the call starts. Polling does not count against the rate limit. See [the settings](configuration.md#long-running-queries-mcp-tasks) and [who can read a task](security.md#mcp-tasks).
+
 ### Failed statements
 
 When Db2 rejects a statement in `execute_query`, a business SQL tool, `validate_query` or `profile_table`, the error result also has these fields:
