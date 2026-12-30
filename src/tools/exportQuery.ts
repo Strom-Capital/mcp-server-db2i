@@ -10,7 +10,13 @@
 
 import { getExportConfig } from '../config.js';
 import { openQueryCursor } from '../db/connection.js';
-import { CANCEL_GRACE_MS, type ColumnKind, type RowCursor } from '../db/driver.js';
+import {
+  CANCEL_GRACE_MS,
+  QueryAbortedError,
+  throwIfQueryAborted,
+  type ColumnKind,
+  type RowCursor,
+} from '../db/driver.js';
 import { sqlErrorFields, type SqlErrorDetails } from '../db/sqlErrorInfo.js';
 import { maskValue, requireMaskedColumns, type MaskRule } from '../customTools/masking.js';
 import { CsvWriter } from '../export/csv.js';
@@ -128,18 +134,15 @@ export function exportFilename(requested: string | undefined, format: ExportForm
 }
 
 /**
- * Reject when the deadline passes. The abort that fires with the deadline
+ * Reject when the deadline passes or the caller aborts. The abort that fires then
  * cancels the statement; if the driver still has not answered after the cancel
  * grace, stop waiting for it.
  */
-function beforeDeadline<T>(promise: Promise<T>, signal: AbortSignal, seconds: number): Promise<T> {
-  if (seconds <= 0) {
-    return promise;
-  }
+function beforeDeadline<T>(promise: Promise<T>, signal: AbortSignal, stopError: () => Error): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let grace: NodeJS.Timeout | undefined;
     const onAbort = (): void => {
-      grace = setTimeout(() => reject(new ExportTimeoutError(seconds)), CANCEL_GRACE_MS);
+      grace = setTimeout(() => reject(stopError()), CANCEL_GRACE_MS);
       grace.unref();
     };
     if (signal.aborted) {
@@ -152,7 +155,7 @@ function beforeDeadline<T>(promise: Promise<T>, signal: AbortSignal, seconds: nu
         clearTimeout(grace);
         signal.removeEventListener('abort', onAbort);
         if (signal.aborted) {
-          reject(new ExportTimeoutError(seconds));
+          reject(stopError());
         } else {
           resolve(value);
         }
@@ -160,7 +163,7 @@ function beforeDeadline<T>(promise: Promise<T>, signal: AbortSignal, seconds: nu
       (error: unknown) => {
         clearTimeout(grace);
         signal.removeEventListener('abort', onAbort);
-        reject(signal.aborted ? new ExportTimeoutError(seconds) : error);
+        reject(signal.aborted ? stopError() : error);
       }
     );
   });
@@ -220,8 +223,16 @@ export async function exportQueryTool(input: ExportQueryInput): Promise<ExportQu
   const deadline =
     config.timeoutSeconds > 0 ? setTimeout(() => controller.abort(), config.timeoutSeconds * 1000) : undefined;
   deadline?.unref();
+  const caller = input.target?.signal;
+  const onCallerAbort = (): void => controller.abort();
+  if (caller?.aborted) {
+    controller.abort();
+  }
+  caller?.addEventListener('abort', onCallerAbort, { once: true });
   const withinDeadline = <T>(promise: Promise<T>): Promise<T> =>
-    beforeDeadline(promise, controller.signal, config.timeoutSeconds);
+    beforeDeadline(promise, controller.signal, () =>
+      caller?.aborted ? new QueryAbortedError() : new ExportTimeoutError(config.timeoutSeconds)
+    );
 
   let cursor: RowCursor | undefined;
   let writer: ExportWriter | undefined;
@@ -319,6 +330,7 @@ export async function exportQueryTool(input: ExportQueryInput): Promise<ExportQu
     cursor = undefined;
     await writer.finish();
     finished = true;
+    throwIfQueryAborted(caller);
 
     const entry = await slot.complete({ filename, format, owner: input.owner, bytes: writer.bytes, rows: rowCount });
     log.info({ rows: rowCount, bytes: entry.bytes, format, truncated, delivery: input.delivery }, 'Export written');
@@ -371,6 +383,7 @@ export async function exportQueryTool(input: ExportQueryInput): Promise<ExportQu
     };
   } finally {
     clearTimeout(deadline);
+    caller?.removeEventListener('abort', onCallerAbort);
     await cursor?.close();
     if (writer && !finished) {
       await writer.abort();

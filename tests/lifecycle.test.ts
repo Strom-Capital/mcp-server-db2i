@@ -55,6 +55,15 @@ describe('shutdown', () => {
     expect(opts.exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
+  it('cancels every task before the transports and pools close', async () => {
+    const order: string[] = [];
+    const step = (name: string) => vi.fn(async () => void order.push(name));
+    const lifecycle = createLifecycle(options({ cancelTasks: step('tasks'), closeStdioPools: step('pools') }));
+    lifecycle.setHttp(step('http'));
+    await lifecycle.shutdown('SIGTERM');
+    expect(order).toEqual(['tasks', 'http', 'pools']);
+  });
+
   it('runs once when called again', async () => {
     const opts = options();
     const lifecycle = createLifecycle(opts);

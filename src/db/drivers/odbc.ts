@@ -20,7 +20,7 @@ import type {
   QueryParam,
   RowCursor,
 } from '../driver.js';
-import { DbError, QueryTimeoutError, toDb2Timestamp, withQueryTimeout } from '../driver.js';
+import { DbError, isStoppedByServer, throwIfQueryAborted, toDb2Timestamp, withQueryTimeout } from '../driver.js';
 
 /** One diagnostic record from the ODBC driver manager. */
 interface OdbcDiagnostic {
@@ -143,12 +143,12 @@ export const odbcDriver: DbDriver = {
       async query(sql, params, options) {
         const timeoutMs = options?.timeoutMs ?? 0;
         try {
-          if (timeoutMs <= 0) {
+          if (timeoutMs <= 0 && !options?.signal) {
             return toDbRows(await pool.query<Row>(sql, bindParams(params)));
           }
-          return toDbRows(await queryWithCancel(pool, sql, params, timeoutMs));
+          return toDbRows(await queryWithCancel(pool, sql, params, timeoutMs, options?.signal));
         } catch (error) {
-          if (error instanceof QueryTimeoutError) {
+          if (isStoppedByServer(error)) {
             throw error;
           }
           throw toOdbcError(error);
@@ -298,7 +298,8 @@ async function queryWithCancel(
   pool: OdbcPool,
   sql: string,
   params: readonly QueryParam[],
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<OdbcResult> {
   const connection = await pool.connect();
   let statement: Awaited<ReturnType<typeof connection.createStatement>> | undefined;
@@ -308,6 +309,8 @@ async function queryWithCancel(
     if (params.length > 0) {
       await statement.bind(bindParams(params));
     }
+    // SQLCancel does nothing to a statement that is not executing yet
+    throwIfQueryAborted(signal);
     return statement.execute<Row>();
   })();
   const release = async (): Promise<void> => {
@@ -320,5 +323,5 @@ async function queryWithCancel(
       throw new Error('The statement had not started, so there was nothing to cancel');
     }
     await statement.cancel();
-  });
+  }, signal);
 }

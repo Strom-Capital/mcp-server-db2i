@@ -11,7 +11,7 @@ import {
   toMapepireError,
   type JobFactory,
 } from '../../src/db/drivers/mapepire.js';
-import { DbError, isConnectionLost } from '../../src/db/driver.js';
+import { DbError, isConnectionLost, QueryAbortedError } from '../../src/db/driver.js';
 
 interface FakeJob {
   id: number;
@@ -136,6 +136,65 @@ describe('JobPool', () => {
     vi.useRealTimers();
     await pool?.close();
     pool = undefined;
+  });
+
+  describe('a query that can be aborted, on a job it has to share', () => {
+    const options = { maxJobs: 1, idleTimeout: 60_000, requestTimeout: 60_000 };
+
+    it('leaves the line without cancelling the statement the job is running', async () => {
+      const fake = fakeFactory();
+      pool = new JobPool(fake.factory, options);
+      await pool.query('SELECT 1 FROM SYSIBM.SYSDUMMY1', []);
+      const busy = gate();
+      fake.jobs[0].gate = busy.promise;
+      const other = pool.query('SELECT 1 FROM MYLIB.ORDERS', []);
+
+      const controller = new AbortController();
+      const cancelJob = vi.fn(async () => undefined);
+      const mine = pool.query('SELECT 2 FROM MYLIB.ORDERS', [], { timeoutMs: 0, cancelJob, signal: controller.signal });
+      const outcome = expect(mine).rejects.toBeInstanceOf(QueryAbortedError);
+      await Promise.resolve();
+      controller.abort();
+      await outcome;
+      expect(cancelJob).not.toHaveBeenCalled();
+
+      busy.open();
+      await expect(other).resolves.toEqual([{ JOB: 1 }]);
+      expect(fake.jobs[0].closed).toBe(false);
+    });
+
+    it('waits for an open cursor, then runs', async () => {
+      const fake = fakeFactory();
+      pool = new JobPool(fake.factory, options);
+      const cursor = await pool.openCursor('SELECT * FROM MYLIB.ORDERS', [], { fetchSize: 10 });
+      const done = vi.fn();
+      const mine = pool
+        .query('SELECT 2 FROM MYLIB.ORDERS', [], { timeoutMs: 0, signal: new AbortController().signal })
+        .then(done);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(done).not.toHaveBeenCalled();
+      await cursor.close();
+      await mine;
+      expect(done).toHaveBeenCalledWith([{ JOB: 1 }]);
+    });
+
+    it('holds back later queries, so they never run in front of it', async () => {
+      const fake = fakeFactory();
+      pool = new JobPool(fake.factory, options);
+      await pool.query('SELECT 1 FROM SYSIBM.SYSDUMMY1', []);
+      const busy = gate();
+      fake.jobs[0].gate = busy.promise;
+      const order: string[] = [];
+      const first = pool.query('SELECT 1 FROM MYLIB.ORDERS', []).then(() => order.push('first'));
+      const second = pool
+        .query('SELECT 2 FROM MYLIB.ORDERS', [], { timeoutMs: 0, signal: new AbortController().signal })
+        .then(() => order.push('abortable'));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const third = pool.query('SELECT 3 FROM MYLIB.ORDERS', []).then(() => order.push('third'));
+      busy.open();
+      await Promise.all([first, second, third]);
+      expect(order).toEqual(['first', 'abortable', 'third']);
+    });
   });
 
   it('starts no job until the first query, then reuses the idle job', async () => {

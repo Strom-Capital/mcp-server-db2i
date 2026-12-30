@@ -231,6 +231,9 @@ environment:
   - EXPORT_DIR=${EXPORT_DIR:-/data/exports}
   - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-}
   
+  # Long calls continue as MCP tasks (experimental)
+  - MCP_TASKS_ENABLED=${MCP_TASKS_ENABLED:-}
+  
   # Tool selection and response format
   - MCP_TOOLS_ENABLED=${MCP_TOOLS_ENABLED:-}
   - MCP_TOOLS_DISABLED=${MCP_TOOLS_DISABLED:-}

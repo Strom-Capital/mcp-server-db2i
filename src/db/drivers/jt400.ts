@@ -21,7 +21,7 @@ import type {
   RowCursor,
   SqlDiagnostics,
 } from '../driver.js';
-import { DbError, QueryTimeoutError, sqlcodeFromMessageId, withQueryTimeout } from '../driver.js';
+import { DbError, isStoppedByServer, sqlcodeFromMessageId, throwIfQueryAborted, withQueryTimeout } from '../driver.js';
 import { driverInstallHelp } from '../driverPackages.js';
 
 type Row = Record<string, unknown>;
@@ -253,7 +253,7 @@ function jt400Diagnostics(error: Error): SqlDiagnostics {
  * shape as the other drivers. Other errors pass through unchanged.
  */
 function toJt400Error(error: unknown): unknown {
-  if (!(error instanceof Error) || error instanceof QueryTimeoutError) {
+  if (!(error instanceof Error) || isStoppedByServer(error)) {
     return error;
   }
   const diagnostics = jt400Diagnostics(error);
@@ -307,7 +307,7 @@ function jt400Column(column: Jt400Metadata): DbColumn {
 
 /**
  * Run a statement, cancelling it with QSYS2.CANCEL_SQL once it runs past the
- * time limit. node-jt400 exposes neither a query timeout nor a cancel, and its
+ * time limit or its caller aborts it. node-jt400 exposes neither a query timeout nor a cancel, and its
  * pool does not say which connection ran a statement. A transaction keeps one
  * connection for its callback, so the job name read first is the job that runs
  * the statement.
@@ -330,10 +330,12 @@ async function runStatement(
     }
     return queryRows(target, sql, params);
   };
-  if (timeoutMs <= 0 || !cancelJob) {
+  const signal = options?.signal;
+  if ((timeoutMs <= 0 && !signal) || !cancelJob) {
     const execution = run(connection);
     return withQueryTimeout(execution, timeoutMs, () =>
-      Promise.reject(new Error('No connection is available to cancel the statement'))
+      Promise.reject(new Error('No connection is available to cancel the statement')),
+      signal
     );
   }
 
@@ -341,6 +343,7 @@ async function runStatement(
   const execution = connection.transaction(async (pinned) => {
     const [row] = (await pinned.query('VALUES QSYS2.JOB_NAME', [])) as Row[];
     jobName = String(Object.values(row ?? {})[0] ?? '').trim() || undefined;
+    throwIfQueryAborted(signal);
     return run(pinned);
   });
   return withQueryTimeout(execution, timeoutMs, async () => {
@@ -348,5 +351,5 @@ async function runStatement(
       throw new Error('The job running the statement is not known yet');
     }
     await cancelJob(jobName);
-  });
+  }, signal);
 }

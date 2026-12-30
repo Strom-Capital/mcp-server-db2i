@@ -57,7 +57,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.1",
-    "@modelcontextprotocol/server": "^2.3.1",
+    "@modelcontextprotocol/server": "^2.6.0",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.0",
     "fflate": "^0.8.3",
@@ -71,7 +71,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@ibm/mapepire-js": "^1.1.1",
-    "@modelcontextprotocol/client": "^2.3.1",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/ext-apps": "^2.0.3",
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.4",

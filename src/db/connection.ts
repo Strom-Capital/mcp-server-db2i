@@ -13,7 +13,16 @@ import type { DB2iConfig } from '../config.js';
 import { queryTimeoutMs, readOnlyPoolMayBeBasicQueryOnly } from '../config.js';
 import { DEFAULT_SYSTEM_NAME, STDIO_POOL_KEY, type DbTarget } from '../systems.js';
 import type { DbColumn, DbPool, DbRows, RowCursor } from './driver.js';
-import { DbError, isConnectionLost, loadDriver, QueryTimeoutError, toJsonSafeRows, toParams } from './driver.js';
+import {
+  DbError,
+  isConnectionLost,
+  loadDriver,
+  QueryAbortedError,
+  QueryTimeoutError,
+  throwIfQueryAborted,
+  toJsonSafeRows,
+  toParams,
+} from './driver.js';
 import { DatabaseQueryError, explainSqlError, LOOKUP_TIMEOUT_MS, type SqlErrorDetails } from './sqlErrorInfo.js';
 import { createChildLogger } from '../utils/logger.js';
 
@@ -70,6 +79,9 @@ const cancelWarned = new Set<string>();
 
 /** Time limit for the QSYS2.CANCEL_SQL call itself. */
 const CANCEL_CALL_TIMEOUT_MS = 15_000;
+
+/** How long a statement that can be aborted runs before the pool its cancel needs is opened. */
+const ABORT_WARM_UP_MS = 10_000;
 
 // The target used when a caller passes none: the stdio owner's default system.
 // Set by initializePool, for the CLI and code paths that predate systems.
@@ -546,6 +558,7 @@ async function run(
     for (let attempt = 1; ; attempt++) {
       let used: Lease | undefined;
       try {
+        throwIfQueryAborted(resolved.signal);
         used = await lease(slot, resolved);
         const timeoutMs = queryTimeoutMs(slot.config);
         const warmUp = scheduleCancelWarmUp(slot, resolved, procedure, timeoutMs);
@@ -554,6 +567,7 @@ async function run(
           rawRows = await used.db.query(sql, toParams(params), {
             timeoutMs,
             cancelJob: (jobName) => cancelSql(jobName, resolved),
+            ...(resolved.signal ? { signal: resolved.signal } : {}),
           });
         } finally {
           clearTimeout(warmUp);
@@ -568,6 +582,10 @@ async function run(
           ...(columns ? { columns } : {}),
         };
       } catch (error) {
+        if (error instanceof QueryAbortedError) {
+          logAborted(error, resolved, slot.config.driver, sql);
+          throw error;
+        }
         if (used && isConnectionLost(error)) {
           retire(slot, resolved, used.pending);
           if (attempt === 1) {
@@ -822,7 +840,9 @@ async function cancelSql(jobName: string, target: DbTarget): Promise<void> {
 /**
  * jt400 and mapepire cancel on the procedure pool, and a Mapepire job there
  * takes seconds to start. Once a statement has used half its time limit, open
- * that pool in the background so the cancel does not wait for it. ODBC cancels
+ * that pool in the background so the cancel does not wait for it. A call that
+ * can be aborted opens it after ABORT_WARM_UP_MS, since its cancel can come at
+ * any time and must be quick when the server is shutting down. ODBC cancels
  * on the statement's own connection and needs nothing.
  */
 function scheduleCancelWarmUp(
@@ -831,7 +851,8 @@ function scheduleCancelWarmUp(
   procedure: boolean,
   timeoutMs: number
 ): NodeJS.Timeout | undefined {
-  if (timeoutMs <= 0 || procedure || slot.config.driver === 'odbc') {
+  const delays = [...(timeoutMs > 0 ? [timeoutMs / 2] : []), ...(target.signal ? [ABORT_WARM_UP_MS] : [])];
+  if (delays.length === 0 || procedure || slot.config.driver === 'odbc') {
     return undefined;
   }
   const timer = setTimeout(() => {
@@ -853,9 +874,21 @@ function scheduleCancelWarmUp(
     })().catch((err: unknown) => {
       log.debug({ err, ...logContext(target) }, 'Could not open the pool QSYS2.CANCEL_SQL runs on');
     });
-  }, timeoutMs / 2);
+  }, Math.min(...delays));
   timer.unref();
   return timer;
+}
+
+function logAborted(error: QueryAbortedError, target: DbTarget, driver: string, sql: string): void {
+  const context = { ...logContext(target), driver, sql: sql.substring(0, 200) };
+  if (error.cancelled) {
+    log.info(context, 'Statement cancelled by its caller');
+  } else {
+    log.warn(
+      { ...context, err: error.cause },
+      'Statement could not be cancelled for its caller, so it may still be running on the IBM i'
+    );
+  }
 }
 
 function logTimeout(error: QueryTimeoutError, target: DbTarget, driver: string, sql: string): void {
