@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.9.0](https://github.com/Strom-Capital/mcp-server-db2i/compare/v3.8.10...v3.9.0) (2026-12-30)
+
+
+### Features
+
+* continue long tool calls as MCP tasks (experimental) ([#431](https://github.com/Strom-Capital/mcp-server-db2i/issues/431)) ([c68d9af](https://github.com/Strom-Capital/mcp-server-db2i/commit/c68d9afa48a07fbf4da029d4f08b1dbd4edc6222))
+* **web-app:** follow and cancel long queries as MCP tasks ([#432](https://github.com/Strom-Capital/mcp-server-db2i/issues/432)) ([eb9abca](https://github.com/Strom-Capital/mcp-server-db2i/commit/eb9abca8fe765fda9199e29c76bc37811edb7ed9))
+
+
+### Bug Fixes
+
+* **web-app:** show a stopped query as stopped in the chat ([#434](https://github.com/Strom-Capital/mcp-server-db2i/issues/434)) ([d7b32f9](https://github.com/Strom-Capital/mcp-server-db2i/commit/d7b32f97edca062e4a43a864fb4bc668fc0d4ca4))
+
+
+### Dependencies
+
+* bump the MCP SDK, driver packages, hono and web-app example packages ([#426](https://github.com/Strom-Capital/mcp-server-db2i/issues/426)) ([250d14a](https://github.com/Strom-Capital/mcp-server-db2i/commit/250d14ab3038c70cb0dd3b5d8da00adae0cebb75))
+* bump the MCP SDK, node-jt400 and web-app example packages ([#413](https://github.com/Strom-Capital/mcp-server-db2i/issues/413)) ([09a909c](https://github.com/Strom-Capital/mcp-server-db2i/commit/09a909caca860febd5b266c3046ddbc7877ae69f))
+
 ## [3.8.10](https://github.com/Strom-Capital/mcp-server-db2i/compare/v3.8.9...v3.8.10) (2026-12-04)
 
 
