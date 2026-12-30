@@ -12,6 +12,7 @@ import {
   CheckCircleIcon,
   ChevronDownIcon,
   CircleIcon,
+  CircleStopIcon,
   ClockIcon,
   WrenchIcon,
   XCircleIcon,
@@ -38,6 +39,8 @@ export type ToolHeaderProps = {
   summary?: ReactNode;
   /** Controls next to the chevron, outside the toggle, so they work while the card is closed. */
   actions?: ReactNode;
+  /** The call never finished and is not running any more. Shown instead of the state. */
+  stopped?: boolean;
   className?: string;
 } & (
   | { type: ToolUIPart["type"]; state: ToolUIPart["state"]; toolName?: never }
@@ -75,11 +78,19 @@ export const getStatusBadge = (status: ToolPart["state"]) => (
   </Badge>
 );
 
+const stoppedBadge = (
+  <Badge className="gap-1.5 rounded-full text-xs" variant="secondary">
+    <CircleStopIcon className="size-4" />
+    Stopped
+  </Badge>
+);
+
 export const ToolHeader = ({
   className,
   title,
   summary,
   actions,
+  stopped,
   type,
   state,
   toolName,
@@ -93,7 +104,7 @@ export const ToolHeader = ({
       <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-2 p-3 text-left">
         <WrenchIcon className="size-4 shrink-0 text-muted-foreground" />
         <span className="font-medium font-mono text-sm">{title ?? derivedName}</span>
-        {getStatusBadge(state)}
+        {stopped ? stoppedBadge : getStatusBadge(state)}
         {summary && (
           <span className="truncate text-muted-foreground text-xs tabular-nums">
             {summary}

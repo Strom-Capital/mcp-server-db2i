@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compareCells, csvField, formatCell, groupDigits, inferColumns, toCsv, toTsv } from '@/lib/format';
-import { exportSourceOf, readToolResult } from '@/lib/results';
+import { exportSourceOf, isStoppedCall, readToolResult } from '@/lib/results';
 
 describe('exportSourceOf', () => {
   it('takes the SQL and parameters of an execute_query call', () => {
@@ -137,5 +137,18 @@ describe('readToolResult', () => {
 
   it('keeps plain text as text', () => {
     expect(readToolResult({ content: [{ type: 'text', text: 'Hello' }] })).toMatchObject({ ok: true, text: 'Hello' });
+  });
+});
+
+describe('isStoppedCall', () => {
+  it('is a call without a result in an answer that has ended', () => {
+    expect(isStoppedCall('input-available', false)).toBe(true);
+    expect(isStoppedCall('input-streaming', false)).toBe(true);
+  });
+
+  it('is not a call that is still running or has an outcome', () => {
+    expect(isStoppedCall('input-available', true)).toBe(false);
+    expect(isStoppedCall('output-available', false)).toBe(false);
+    expect(isStoppedCall('output-error', false)).toBe(false);
   });
 });

@@ -195,7 +195,7 @@ function ChatConversation({ chat, isNew = false }: { chat: Chat<UIMessage>; isNe
                     );
                   }
                   if (part.type === 'dynamic-tool') {
-                    return <ToolCard key={part.toolCallId} part={part} />;
+                    return <ToolCard key={part.toolCallId} part={part} answering={busy && message.id === messages.at(-1)?.id} />;
                   }
                   return null;
                 })}

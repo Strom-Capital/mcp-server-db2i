@@ -1,3 +1,5 @@
+import type { DynamicToolUIPart } from 'ai';
+
 /** A result row as the server returns it. */
 export type Row = Record<string, unknown>;
 
@@ -230,4 +232,15 @@ export function argumentsOf(input: unknown): Record<string, unknown> {
     }
   }
   return rest;
+}
+
+/**
+ * Whether a tool call in the chat was cut off: the answer was stopped, or the
+ * connection was lost, before the call had a result.
+ *
+ * @param state - State of the tool part
+ * @param answering - Whether the answer the call belongs to is still being written
+ */
+export function isStoppedCall(state: DynamicToolUIPart['state'], answering: boolean): boolean {
+  return !answering && (state === 'input-streaming' || state === 'input-available');
 }
