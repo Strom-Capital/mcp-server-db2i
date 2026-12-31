@@ -30,7 +30,7 @@
     "@streamdown/math": "^1.1.0",
     "@streamdown/mermaid": "^1.0.6",
     "@tanstack/react-table": "^9.3.8",
-    "@tanstack/react-virtual": "^3.15.4",
+    "@tanstack/react-virtual": "^3.15.5",
     "ai": "^7.0.188",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
