@@ -61,7 +61,7 @@
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.0",
     "fflate": "^0.8.3",
-    "hono": "^4.13.8",
+    "hono": "^5.0.6",
     "node-sql-parser": "^5.4.0",
     "pino": "^10.3.1",
     "pino-pretty": "^13.1.3",
