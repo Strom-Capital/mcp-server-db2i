@@ -58,6 +58,8 @@ Tool calls in the chat stay collapsed. A call that returned rows has an **Export
 
 The Tools page lists what the signed-in user can call, so it follows `MCP_TOOLS_ENABLED`, `MCP_CUSTOM_TOOLS` and the profile the user signed in to. A form run is a normal tool call: it goes through the same validator, schema allowlist, rate limit and audit log as a call from the model. **Ask in chat** puts a request for the tool, with the arguments you filled in, into the chat box instead.
 
+With `MCP_TASKS_ENABLED=true` on the server (experimental), a query that takes longer than `TASK_AFTER_SECONDS` continues as an [MCP task](tools.md#long-running-queries). The Tools and Exports pages show how long it has been running and a **Cancel** button that cancels it on the IBM i. You can leave the page or reload it, and the run is picked up again when you come back. In the chat, stopping an answer also cancels its query, and the tool card shows **Stopped**. The app needs no setting of its own.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/web-app-context-dark.png" />
@@ -121,5 +123,5 @@ With [`DB2I_PROFILES`](http-transport.md#multiple-systems) set, the sign-in page
 - **OAuth tokens** stay on the app's server, in an encrypted, httpOnly session cookie. The browser cannot read them.
 - **A user's model API key** stays in the browser's `localStorage`. Each chat request sends it to the app, which passes it to the provider and does not store or log it.
 - **A company key** set on the app's server (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY`) never reaches the browser.
-- **Chats and the list of exports** stay in the browser, in IndexedDB. A saved chat keeps its messages and tool results, so result rows stay on that computer until the chat is deleted.
+- **Chats, the list of exports and running tasks** stay in the browser, in IndexedDB. A saved chat keeps its messages and tool results, so result rows stay on that computer until the chat is deleted.
 - **Query results** go to the model provider the user picked, as with any assistant. See [Where data goes](security.md#where-data-goes). With a local model on Ollama, results stay on your network.
